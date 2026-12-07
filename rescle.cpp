@@ -42,10 +42,6 @@ unsigned short roundUp( const unsigned short& value, const unsigned short& modul
 	return value + ( ( value % modula > 0 ) ? ( modula - value % modula ) : 0 );
 }
 
-size_t align4( const size_t& value ) {
-	return ( value + 3 ) & ~static_cast<size_t>( 3 );
-}
-
 unsigned short VersionStampValue::GetLength( const bool& rounding ) const {
 	unsigned short bytes = sizeof(VS_VERSION_HEADER);
 	bytes += static_cast<unsigned short>( szKey.length() + 1 ) * sizeof(wchar_t);
@@ -135,11 +131,17 @@ bool ResourceUpdater::ChangeVersionString( const WCHAR* name, const WCHAR* value
 }
 
 bool ResourceUpdater::ChangeVersionProductVersion( const WORD& languageId, const UINT& id, const WORD& v1, const WORD& v2, const WORD& v3, const WORD& v4 ) {
-	VS_FIXEDFILEINFO* root = GetFixedFileInfo( languageId, id );
-	if ( root == NULL ) {
+	if ( versionStampMap.find( languageId ) == versionStampMap.end() ) {
 		return false;
 	}
 
+	VersionStampTable& table = versionStampMap[ languageId ];
+	if ( table.find( id ) == table.end() || table[id].empty() || table[id][0].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
+		return false;
+	}
+
+	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id][0].Data[0]);
+	
 	root->dwProductVersionMS = static_cast<DWORD>( v1 ) << 16 | v2;
 	root->dwProductVersionLS = static_cast<DWORD>( v3 ) << 16 | v4;
 
@@ -147,33 +149,20 @@ bool ResourceUpdater::ChangeVersionProductVersion( const WORD& languageId, const
 }
 
 bool ResourceUpdater::ChangeVersionFileVersion( const WORD& languageId, const UINT& id, const WORD& v1, const WORD& v2, const WORD& v3, const WORD& v4 ) {
-	VS_FIXEDFILEINFO* root = GetFixedFileInfo( languageId, id );
-	if ( root == NULL ) {
+	if ( versionStampMap.find( languageId ) == versionStampMap.end() ) {
 		return false;
 	}
 
+	VersionStampTable& table = versionStampMap[ languageId ];
+	if ( table.find( id ) == table.end() || table[id].empty() || table[id][0].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
+		return false;
+	}
+
+	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id][0].Data[0]);
+	
 	root->dwFileVersionMS = static_cast<DWORD>( v1 ) << 16 | v2;
 	root->dwFileVersionLS = static_cast<DWORD>( v3 ) << 16 | v4;
 	return true;
-}
-
-VS_FIXEDFILEINFO* ResourceUpdater::GetFixedFileInfo( const WORD& languageId, const UINT& id ) {
-	VersionStampMap::iterator i = versionStampMap.find( languageId );
-	if ( i == versionStampMap.end() ) {
-		return NULL;
-	}
-
-	VersionStampTable::iterator j = i->second.find( id );
-	if ( j == i->second.end() || j->second.empty() ) {
-		return NULL;
-	}
-
-	std::vector<char>& data = j->second[0].Data;
-	if ( data.size() < sizeof(VS_FIXEDFILEINFO) ) {
-		return NULL;
-	}
-
-	return reinterpret_cast<VS_FIXEDFILEINFO*>( &data[0] );
 }
 
 bool ResourceUpdater::ChangeString( const WORD& languageId, const UINT& id, const WCHAR* value ) {
@@ -269,6 +258,7 @@ bool ResourceUpdater::GetResourcePointer( const HMODULE& hModule, const WORD& la
 
 	HRSRC hRsrc = FindResourceEx( hModule, type, MAKEINTRESOURCE( id ), languageId );
 	if ( hRsrc == NULL ) {
+		DWORD e = GetLastError();
 		return false;
 	}
 
@@ -315,17 +305,23 @@ bool ResourceUpdater::UpdateRaw
 }
 
 bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, VersionStampValues& values ) {
-	const unsigned char* pTop = reinterpret_cast<const unsigned char*>( data );
+	unsigned char* pTop = reinterpret_cast<unsigned char*>( const_cast<void*>( data ) );
+
+	// wLength is a WORD, so a version resource fits in 64KB; this also keeps the offsets below from wrapping.
+	if ( dataSize > 0xFFFC ) {
+		return false;
+	}
 
 	// 4 byte alignment
-	for ( size_t i = 0; i < dataSize; ) {
+	for ( unsigned short i = 0; i < dataSize; ) {
 		if ( dataSize - i < sizeof(VS_VERSION_HEADER) ) {
 			break; // trailing padding
 		}
-		const VS_VERSION_STRING* entry = reinterpret_cast<const VS_VERSION_STRING*>( pTop + i );
+		VS_VERSION_STRING* entry = reinterpret_cast<VS_VERSION_STRING*>( pTop + i );
 
-		size_t bytes = 0;
+		unsigned short bytes = 0;
 		if ( entry->Header.wType == 0 ) {
+			VS_VERSION_ROOT* root = (VS_VERSION_ROOT*) entry;
 			bytes = entry->Header.wKeyLength;
 		} else if ( entry->Header.wKeyLength > 0 ) {
 			bytes = roundUp( entry->Header.wKeyLength * sizeof(wchar_t) ); // unicode 16.
@@ -333,31 +329,28 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 			bytes = entry->Header.wKeyLength;
 		}
 
-		// key must be NUL-terminated inside the resource.
-		i += sizeof(VS_VERSION_HEADER);
-		const size_t maxKeyChars = ( dataSize - i ) / sizeof(wchar_t);
-		const size_t keyChars = wcsnlen( entry->szKey, maxKeyChars );
-		if ( keyChars == maxKeyChars ) {
-			return false;
-		}
-		i += ( keyChars + 1 ) * sizeof(wchar_t); // unicode 16.
-
 		VersionStampValue h;
+		i += sizeof(VS_VERSION_HEADER);
+		size_t keyLength = wcsnlen( entry->szKey, ( dataSize - i ) / sizeof(wchar_t) );
+		if ( keyLength == ( dataSize - i ) / sizeof(wchar_t) ) {
+			return false; // key is not NUL-terminated
+		}
+		i += static_cast<unsigned short>( keyLength + 1 ) * sizeof(wchar_t); // unicode 16.
 		if ( bytes > 0 ) {
-			const size_t valueOffset = align4( i );
-			if ( valueOffset > dataSize || bytes > dataSize - valueOffset ) {
+			if ( roundUp( i ) + bytes > dataSize ) {
 				return false;
 			}
+			wchar_t* value = (wchar_t*) ( pTop + roundUp( i ) );
 			h.Data.resize( bytes );
-			memcpy( &h.Data[0], pTop + valueOffset, bytes );
+			memcpy( &h.Data[0], value, bytes );
 		}
-		i = align4( i + bytes );
+		i = roundUp( i + bytes );
 
 		h.wOffset = 0;
 		h.wLength = 0;
 		h.wKeyLength = 0;
 		h.wType = 0;
-		h.szKey.assign( entry->szKey, keyChars );
+		h.szKey = entry->szKey;
 		values.push_back( h );
 	}
 	return true;
@@ -391,21 +384,10 @@ bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vec
 	values[1].wLength = stringFileInfoSize;
 	values[2].wLength = localeSize;
 	for ( size_t i = 3; i < values.size() - 2; i++ ) {
-		// wValueLength counts the characters of the value including its terminating NUL,
-		// as rc.exe writes it; Data may carry extra padding after the NUL.
-		const size_t maxChars = values[i].Data.size() / sizeof(wchar_t);
-		size_t chars = 0;
-		if ( maxChars > 0 ) {
-			chars = wcsnlen( reinterpret_cast<const wchar_t*>( &values[i].Data[0] ), maxChars );
-			if ( chars < maxChars ) {
-				chars++; // NUL
-			}
-		}
-		values[i].wKeyLength = static_cast<unsigned short>( chars );
-
-		// wLength covers header, key, padding and value, but not the padding after the value.
-		const unsigned short headerAndKey = roundUp( static_cast<unsigned short>( sizeof(VS_VERSION_HEADER) + ( values[i].szKey.size() + 1 ) * sizeof(wchar_t) ) );
-		values[i].wLength = headerAndKey + static_cast<unsigned short>( chars * sizeof(wchar_t) );
+		// value length in characters including the terminating null, as rc.exe writes it.
+		unsigned short len = values[i].Data.empty() ? 0 : static_cast<unsigned short>( wcsnlen( (const wchar_t*) &values[i].Data[0], values[i].Data.size() / sizeof(wchar_t) - 1 ) + 1 );
+		values[i].wKeyLength = len;
+		values[i].wLength = roundUp( static_cast<unsigned short>( sizeof(VS_VERSION_HEADER) + ( values[i].szKey.size() + 1 ) * sizeof(wchar_t) ) ) + len * sizeof(wchar_t);
 	}
 	values[values.size() - 2].wLength = verFileInfoSize;
 	values[values.size() - 1].wLength = roundUp( values[values.size() - 1].GetLength( false ) + values[values.size() - 1].wKeyLength );
