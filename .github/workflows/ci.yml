@@ -65,13 +65,24 @@ jobs:
           # setup-python no longer ships 2.7; SWIG 4.1+ cannot target Python 2.
           $x86 = if ('${{ matrix.arch }}' -eq 'x86') { '--forcex86' } else { '' }
           choco install python2 -y --no-progress $x86
+          # SWIG 4.0.2 with its Lib directory (the Chocolatey package may not ship Lib)
           choco install swig --version=4.0.2 -y --no-progress --allow-downgrade --force
-          # use swig.exe directly (not the shim) and point it at its own Lib directory
-          $swig = Get-ChildItem C:\ProgramData\chocolatey\lib\swig -Recurse -Filter swig.exe | Select-Object -First 1
-          $swig.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          "SWIG_LIB=$($swig.DirectoryName)\Lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $swg = Get-ChildItem C:\ProgramData\chocolatey\lib\swig -Recurse -Filter swig.swg -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($swg) {
+            $lib = $swg.DirectoryName
+            $exe = Get-ChildItem C:\ProgramData\chocolatey\lib\swig -Recurse -Filter swig.exe | Select-Object -First 1
+          } else {
+            Invoke-WebRequest -UserAgent 'Wget' -Uri 'https://sourceforge.net/projects/swig/files/swigwin/swigwin-4.0.2/swigwin-4.0.2.zip/download' -OutFile swigwin.zip
+            Expand-Archive swigwin.zip -DestinationPath C:\swigwin
+            $lib = 'C:\swigwin\swigwin-4.0.2\Lib'
+            $exe = Get-Item C:\swigwin\swigwin-4.0.2\swig.exe
+          }
+          $exe.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SWIG_LIB=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $env:SWIG_LIB = $lib
           C:\Python27\python.exe -c "import sys, struct; print(sys.version); print(struct.calcsize('P') * 8)"
-          & $swig.FullName -version
+          & $exe.FullName -version
+          & $exe.FullName -swiglib
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
