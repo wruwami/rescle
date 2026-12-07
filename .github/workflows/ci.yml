@@ -66,8 +66,12 @@ jobs:
           $x86 = if ('${{ matrix.arch }}' -eq 'x86') { '--forcex86' } else { '' }
           choco install python2 -y --no-progress $x86
           choco install swig --version=4.0.2 -y --no-progress --allow-downgrade --force
+          # use swig.exe directly (not the shim) and point it at its own Lib directory
+          $swig = Get-ChildItem C:\ProgramData\chocolatey\lib\swig -Recurse -Filter swig.exe | Select-Object -First 1
+          $swig.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SWIG_LIB=$($swig.DirectoryName)\Lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           C:\Python27\python.exe -c "import sys, struct; print(sys.version); print(struct.calcsize('P') * 8)"
-          swig -version
+          & $swig.FullName -version
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:

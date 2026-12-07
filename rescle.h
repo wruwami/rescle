@@ -60,7 +60,6 @@ public:
 private:
 	bool Deserialize( const void* data, const size_t& dataSize, VersionStampValues& values );
 	bool SerializeVersionInfo( VersionStampValues& values, std::vector<char>& out );
-	VS_FIXEDFILEINFO* GetFixedFileInfo( const WORD& languageId, const UINT& id );
 	bool SerializeStringTable( const StringValues& values, const UINT& blockId, std::vector<char>& out );
 private:
 	// not thread-safe
