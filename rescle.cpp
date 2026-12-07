@@ -479,15 +479,13 @@ bool ResourceUpdater::SerializeStringTable( const StringValues& values, const UI
 BOOL CALLBACK ResourceUpdater::OnEnumResourceLanguage( HANDLE hModule, LPCTSTR lpszType, LPCTSTR lpszName, WORD wIDLanguage, LONG_PTR lParam ) {
 	ResourceUpdater* instance = reinterpret_cast<ResourceUpdater*>( lParam );
 	if ( IS_INTRESOURCE( lpszName ) && IS_INTRESOURCE( lpszType ) ) {
-		// resource ids fit in a WORD; go through ULONG_PTR so this is also valid on x64.
 		UINT type1 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszType ) );
 		UINT type2 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( RT_VERSION ) );
 		UINT type3 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( RT_STRING ) );
-		UINT name = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) );
 		if ( type1 == type2 ) {
-			instance->versionStampMap[ wIDLanguage ][ name ].resize( 0 );
+			instance->versionStampMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) ].resize( 0 );
 		} else if ( type1 == type3 ) {
-			instance->stringTableMap[ wIDLanguage ][ name - 1 ].resize( 0 );
+			instance->stringTableMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) - 1 ].resize( 0 );
 		}
 	}
 	return TRUE;
