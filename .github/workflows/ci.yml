@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }} / Python ${{ matrix.python }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, python: '3.12' }
+          - { arch: x86, python: '3.12' }
+          - { arch: x64, python: '3.8' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip setuptools wheel swig
+
+      - name: Build extension
+        run: python setup.py build_ext --inplace
+
+      - name: Build sample executable
+        working-directory: tests/fixture
+        run: |
+          rc /nologo /fo sample.res sample.rc
+          cl /nologo sample.c sample.res /Fe:sample.exe
+
+      - name: Run tests
+        env:
+          RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
+        run: python tests/test_rescle.py
+
+  mingw-syntax:
+    name: MinGW x64 syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW and SWIG
+        run: sudo apt-get update -q && sudo apt-get install -y -q g++-mingw-w64-x86-64 swig
+      - name: Check rescle.cpp
+        run: |
+          # MinGW has no ATL; stub the one class rescle.cpp uses.
+          mkdir -p stub
+          printf '%s\n' '#pragma once' '#include <windows.h>' '#include <string>' \
+            'class CStringW { std::wstring s; public:' \
+            ' BOOL LoadString(HINSTANCE, UINT, WORD){ return FALSE; }' \
+            ' wchar_t* GetBuffer(){ return &s[0]; } };' > stub/atlstr.h
+          x86_64-w64-mingw32-g++ -fsyntax-only -Wall -DUNICODE -D_UNICODE -Istub rescle.cpp
+      - name: Generate SWIG wrapper
+        run: swig -python -c++ -o /tmp/rescle_wrap.cpp -outdir /tmp rescle.i
+
+  api-compat:
+    name: Python API compatibility with master
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install SWIG
+        run: sudo apt-get update -q && sudo apt-get install -y -q swig
+      - name: Generate Python modules for master and this revision
+        run: |
+          mkdir -p /tmp/old /tmp/new
+          git show origin/master:rescle.i > /tmp/old/rescle.i
+          cp rescle.i /tmp/new/rescle.i
+          for d in /tmp/old /tmp/new; do (cd $d && swig -python -c++ -o wrap.cpp -outdir . rescle.i); done
+      - name: Compare public API
+        run: python3 tests/check_api_compat.py /tmp/old/rescle.py /tmp/new/rescle.py

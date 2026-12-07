@@ -1,0 +1,9 @@
+build/
+*.pyd
+*.pyc
+__pycache__/
+rescle_wrap.cpp
+/rescle.py
+tests/fixture/*.exe
+tests/fixture/*.obj
+tests/fixture/*.res
