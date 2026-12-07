@@ -130,38 +130,38 @@ bool ResourceUpdater::ChangeVersionString( const WCHAR* name, const WCHAR* value
 	}
 }
 
-bool ResourceUpdater::ChangeVersionProductVersion( const WORD& languageId, const UINT& id, const unsigned char& v1, const unsigned char& v2, const unsigned char& v3, const unsigned char& v4 ) {
+bool ResourceUpdater::ChangeVersionProductVersion( const WORD& languageId, const UINT& id, const WORD& v1, const WORD& v2, const WORD& v3, const WORD& v4 ) {
 	if ( versionStampMap.find( languageId ) == versionStampMap.end() ) {
 		return false;
 	}
 
 	VersionStampTable& table = versionStampMap[ languageId ];
-	if ( table.find( id ) == table.end() ) {
+	if ( table.find( id ) == table.end() || table[id].empty() || table[id][0].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
 		return false;
 	}
 
 	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id][0].Data[0]);
 	
-	root->dwProductVersionMS = v1 << 16 | v2;
-	root->dwProductVersionLS = v3 << 16 | v4;
+	root->dwProductVersionMS = static_cast<DWORD>( v1 ) << 16 | v2;
+	root->dwProductVersionLS = static_cast<DWORD>( v3 ) << 16 | v4;
 
 	return true;
 }
 
-bool ResourceUpdater::ChangeVersionFileVersion( const WORD& languageId, const UINT& id, const unsigned char& v1, const unsigned char& v2, const unsigned char& v3, const unsigned char& v4 ) {
+bool ResourceUpdater::ChangeVersionFileVersion( const WORD& languageId, const UINT& id, const WORD& v1, const WORD& v2, const WORD& v3, const WORD& v4 ) {
 	if ( versionStampMap.find( languageId ) == versionStampMap.end() ) {
 		return false;
 	}
 
 	VersionStampTable& table = versionStampMap[ languageId ];
-	if ( table.find( id ) == table.end() ) {
+	if ( table.find( id ) == table.end() || table[id].empty() || table[id][0].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
 		return false;
 	}
 
 	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id][0].Data[0]);
 	
-	root->dwFileVersionMS = v1 << 16 | v2;
-	root->dwFileVersionLS = v3 << 16 | v4;
+	root->dwFileVersionMS = static_cast<DWORD>( v1 ) << 16 | v2;
+	root->dwFileVersionLS = static_cast<DWORD>( v3 ) << 16 | v4;
 	return true;
 }
 
@@ -256,8 +256,7 @@ bool ResourceUpdater::GetResourcePointer( const HMODULE& hModule, const WORD& la
 		return false;
 	}
 
-	// FIXME: FindResourceEx failed if same id but different language.
-	HRSRC hRsrc = FindResource( hModule, MAKEINTRESOURCE( id ), type );
+	HRSRC hRsrc = FindResourceEx( hModule, type, MAKEINTRESOURCE( id ), languageId );
 	if ( hRsrc == NULL ) {
 		DWORD e = GetLastError();
 		return false;
@@ -308,8 +307,16 @@ bool ResourceUpdater::UpdateRaw
 bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, VersionStampValues& values ) {
 	unsigned char* pTop = reinterpret_cast<unsigned char*>( const_cast<void*>( data ) );
 
+	// wLength is a WORD, so a version resource fits in 64KB; this also keeps the offsets below from wrapping.
+	if ( dataSize > 0xFFFC ) {
+		return false;
+	}
+
 	// 4 byte alignment
 	for ( unsigned short i = 0; i < dataSize; ) {
+		if ( dataSize - i < sizeof(VS_VERSION_HEADER) ) {
+			break; // trailing padding
+		}
 		VS_VERSION_STRING* entry = reinterpret_cast<VS_VERSION_STRING*>( pTop + i );
 
 		unsigned short bytes = 0;
@@ -324,8 +331,15 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 
 		VersionStampValue h;
 		i += sizeof(VS_VERSION_HEADER);
-		i += static_cast<unsigned short>( wcslen( entry->szKey ) + 1 ) * sizeof(wchar_t); // unicode 16.
+		size_t keyLength = wcsnlen( entry->szKey, ( dataSize - i ) / sizeof(wchar_t) );
+		if ( keyLength == ( dataSize - i ) / sizeof(wchar_t) ) {
+			return false; // key is not NUL-terminated
+		}
+		i += static_cast<unsigned short>( keyLength + 1 ) * sizeof(wchar_t); // unicode 16.
 		if ( bytes > 0 ) {
+			if ( roundUp( i ) + bytes > dataSize ) {
+				return false;
+			}
 			wchar_t* value = (wchar_t*) ( pTop + roundUp( i ) );
 			h.Data.resize( bytes );
 			memcpy( &h.Data[0], value, bytes );
@@ -343,6 +357,11 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 }
 
 bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vector<char>& out ) {
+	// expects: VS_VERSIONINFO, StringFileInfo, StringTable, (strings...), VarFileInfo, Translation.
+	if ( values.size() < 5 ) {
+		return false;
+	}
+
 	// set type.
 	for ( size_t i = 1; i < values.size() - 1; i++ ) {
 		values[i].wType = 1;
@@ -365,12 +384,10 @@ bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vec
 	values[1].wLength = stringFileInfoSize;
 	values[2].wLength = localeSize;
 	for ( size_t i = 3; i < values.size() - 2; i++ ) {
-		unsigned short len = static_cast<unsigned short>( values[i].Data.size() ) / sizeof(wchar_t) - 1; // exclude null
+		// value length in characters including the terminating null, as rc.exe writes it.
+		unsigned short len = values[i].Data.empty() ? 0 : static_cast<unsigned short>( wcsnlen( (const wchar_t*) &values[i].Data[0], values[i].Data.size() / sizeof(wchar_t) - 1 ) + 1 );
 		values[i].wKeyLength = len;
-		values[i].wLength = values[i + 1].wOffset - values[i].wOffset;
-		if ( values[i].wKeyLength % 2 == 1 ) {
-			values[i].wLength -= sizeof(wchar_t);
-		}
+		values[i].wLength = roundUp( static_cast<unsigned short>( sizeof(VS_VERSION_HEADER) + ( values[i].szKey.size() + 1 ) * sizeof(wchar_t) ) ) + len * sizeof(wchar_t);
 	}
 	values[values.size() - 2].wLength = verFileInfoSize;
 	values[values.size() - 1].wLength = roundUp( values[values.size() - 1].GetLength( false ) + values[values.size() - 1].wKeyLength );
