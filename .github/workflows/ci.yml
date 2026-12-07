@@ -49,6 +49,48 @@ jobs:
           RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
         run: python tests/test_rescle.py
 
+  windows-py27:
+    name: Windows ${{ matrix.arch }} / Python 2.7
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Python 2.7 and SWIG 4.0.2
+        shell: pwsh
+        run: |
+          # setup-python no longer ships 2.7; SWIG 4.1+ cannot target Python 2.
+          $x86 = if ('${{ matrix.arch }}' -eq 'x86') { '--forcex86' } else { '' }
+          choco install python2 -y --no-progress $x86
+          choco install swig --version=4.0.2 -y --no-progress --allow-downgrade --force
+          C:\Python27\python.exe -c "import sys, struct; print(sys.version); print(struct.calcsize('P') * 8)"
+          swig -version
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Build extension
+        env:
+          # let distutils use the compiler from the environment instead of VS2008
+          DISTUTILS_USE_SDK: '1'
+          MSSdk: '1'
+        run: C:\Python27\python.exe setup.py build_ext --inplace
+
+      - name: Build sample executable
+        working-directory: tests/fixture
+        run: |
+          rc /nologo /fo sample.res sample.rc
+          cl /nologo sample.c sample.res /Fe:sample.exe
+
+      - name: Run tests
+        env:
+          RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
+        run: C:\Python27\python.exe tests/test_rescle.py
+
   mingw-syntax:
     name: MinGW x64 syntax check
     runs-on: ubuntu-latest
