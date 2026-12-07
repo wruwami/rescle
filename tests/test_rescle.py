@@ -120,20 +120,10 @@ class ResourceUpdaterTest(unittest.TestCase):
         self.assertEqual(query_string(info, u'CompanyName'), u'original company')
         self.assertEqual(load_string(self.exe, 103), u'original string')
 
-    def test_change_version_strings(self):
-        values = {
-            u'CompanyName': u'your company.',
-            u'FileDescription': u'한국어, 日本語, Unicode.',
-            u'ProductName': u'x',
-            u'InternalName': u'odd',
-            u'OriginalFilename': u'',
-        }
-
+    def check_version_strings(self, values):
         def change(ru):
             for name, value in values.items():
                 self.assertTrue(ru.ChangeVersionString(LANG, name, value), name)
-            self.assertFalse(ru.ChangeVersionString(LANG, u'NoSuchKey', u'v'))
-            self.assertFalse(ru.ChangeVersionString(0x0412, u'CompanyName', u'v'))
         self.edit(change)
 
         info = read_version_info(self.exe)
@@ -141,17 +131,42 @@ class ResourceUpdaterTest(unittest.TestCase):
             self.assertEqual(query_string(info, name), value, name)
         self.assertEqual(query_string(info, u'FileVersion'), u'0.0.0.1')
 
-    def test_change_fixed_versions(self):
+    def test_change_version_strings(self):
+        self.check_version_strings({
+            u'CompanyName': u'your company.',
+            u'FileDescription': u'\ud55c\uad6d\uc5b4, \u65e5\u672c\u8a9e, Unicode.',
+            u'InternalName': u'odd',
+        })
+
+    def test_change_version_string_not_found(self):
+        ru = rescle.ResourceUpdater()
+        self.assertTrue(ru.Load(self.exe))
+        self.assertFalse(ru.ChangeVersionString(LANG, u'NoSuchKey', u'v'))
+        self.assertFalse(ru.ChangeVersionString(0x0412, u'CompanyName', u'v'))
+
+    def test_change_short_version_strings(self):
+        self.check_version_strings({
+            u'ProductName': u'x',
+            u'OriginalFilename': u'',
+        })
+
+    def check_fixed_versions(self, file_version, product_version):
         def change(ru):
-            self.assertTrue(ru.ChangeVersionFileVersion(LANG, 1, 1, 2, 3, 4))
-            self.assertTrue(ru.ChangeVersionProductVersion(LANG, 1, 300, 65535, 0, 1000))
-            self.assertFalse(ru.ChangeVersionFileVersion(LANG, 99, 1, 2, 3, 4))
+            self.assertTrue(ru.ChangeVersionFileVersion(LANG, 1, *file_version))
+            self.assertTrue(ru.ChangeVersionProductVersion(LANG, 1, *product_version))
+            self.assertFalse(ru.ChangeVersionFileVersion(LANG, 99, *file_version))
         self.edit(change)
 
         fixed = query_fixed(read_version_info(self.exe))
         self.assertEqual(fixed.dwSignature, 0xFEEF04BD)
-        self.assertEqual(split(fixed.dwFileVersionMS, fixed.dwFileVersionLS), (1, 2, 3, 4))
-        self.assertEqual(split(fixed.dwProductVersionMS, fixed.dwProductVersionLS), (300, 65535, 0, 1000))
+        self.assertEqual(split(fixed.dwFileVersionMS, fixed.dwFileVersionLS), file_version)
+        self.assertEqual(split(fixed.dwProductVersionMS, fixed.dwProductVersionLS), product_version)
+
+    def test_change_fixed_versions(self):
+        self.check_fixed_versions((1, 2, 3, 4), (9, 10, 11, 12))
+
+    def test_change_fixed_versions_16bit(self):
+        self.check_fixed_versions((256, 1000, 0, 1), (300, 65535, 0, 1000))
 
     def test_version_component_out_of_range(self):
         ru = rescle.ResourceUpdater()

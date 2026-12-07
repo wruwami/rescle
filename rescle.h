@@ -88,4 +88,7 @@ private:
 	bool commited;
 };
 
+// deprecated: misspelled name kept for compatibility
+typedef ScopedResourceUpdater ScopedResoueceUpdater;
+
 #endif // VERSION_INFO_UPDATER

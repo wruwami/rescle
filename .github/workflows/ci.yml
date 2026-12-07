@@ -67,3 +67,21 @@ jobs:
           x86_64-w64-mingw32-g++ -fsyntax-only -Wall -Werror -DUNICODE -D_UNICODE -Istub rescle.cpp
       - name: Generate SWIG wrapper
         run: swig -python -c++ -o /tmp/rescle_wrap.cpp -outdir /tmp rescle.i
+
+  api-compat:
+    name: Python API compatibility with master
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install SWIG
+        run: sudo apt-get update -q && sudo apt-get install -y -q swig
+      - name: Generate Python modules for master and this revision
+        run: |
+          mkdir -p /tmp/old /tmp/new
+          git show origin/master:rescle.i > /tmp/old/rescle.i
+          cp rescle.i /tmp/new/rescle.i
+          for d in /tmp/old /tmp/new; do (cd $d && swig -python -c++ -o wrap.cpp -outdir . rescle.i); done
+      - name: Compare public API
+        run: python3 tests/check_api_compat.py /tmp/old/rescle.py /tmp/new/rescle.py
