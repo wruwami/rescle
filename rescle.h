@@ -13,7 +13,8 @@
 #define RU_VS_FILE_VERSION      L"FileVersion"
 #define RU_VS_INTERNAL_NAME     L"InternalName"
 #define RU_VS_LEGAL_COPYRIGHT   L"LegalCopyright"
-#define RU_VS_LEGALLRADEMARKS   L"LegalTrademarks"
+#define RU_VS_LEGAL_TRADEMARKS  L"LegalTrademarks"
+#define RU_VS_LEGALLRADEMARKS   RU_VS_LEGAL_TRADEMARKS // deprecated: misspelled alias kept for compatibility
 #define RU_VS_ORIGINAL_FILENAME L"OriginalFilename"
 #define RU_VS_PRIVATE_BUILD     L"PrivateBuild"
 #define RU_VS_PRODUCT_NAME      L"ProductName"
@@ -48,8 +49,8 @@ public:
 	bool Load( const TCHAR* filename );
 	bool ChangeVersionString( const WORD& languageId, const WCHAR* name, const WCHAR* value );
 	bool ChangeVersionString( const WCHAR* name, const WCHAR* value );
-	bool ChangeVersionProductVersion( const WORD& languageId, const UINT& id, const unsigned char& v1, const unsigned char& v2, const unsigned char& v3, const unsigned char& v4 );
-	bool ChangeVersionFileVersion( const WORD& languageId, const UINT& id, const unsigned char& v1, const unsigned char& v2, const unsigned char& v3, const unsigned char& v4 );
+	bool ChangeVersionProductVersion( const WORD& languageId, const UINT& id, const WORD& v1, const WORD& v2, const WORD& v3, const WORD& v4 );
+	bool ChangeVersionFileVersion( const WORD& languageId, const UINT& id, const WORD& v1, const WORD& v2, const WORD& v3, const WORD& v4 );
 	bool ChangeString( const WORD& languageId, const UINT& id, const WCHAR* value );
 	bool ChangeString( const UINT& id, const WCHAR* value );
 	bool Commit();
@@ -59,6 +60,7 @@ public:
 private:
 	bool Deserialize( const void* data, const size_t& dataSize, VersionStampValues& values );
 	bool SerializeVersionInfo( VersionStampValues& values, std::vector<char>& out );
+	VS_FIXEDFILEINFO* GetFixedFileInfo( const WORD& languageId, const UINT& id );
 	bool SerializeStringTable( const StringValues& values, const UINT& blockId, std::vector<char>& out );
 private:
 	// not thread-safe
@@ -72,10 +74,10 @@ private:
 	StringTableMap stringTableMap;
 };
 
-class ScopedResoueceUpdater {
+class ScopedResourceUpdater {
 public:
-	ScopedResoueceUpdater( const TCHAR* filename, const bool& deleteOld );
-	~ScopedResoueceUpdater();
+	ScopedResourceUpdater( const TCHAR* filename, const bool& deleteOld );
+	~ScopedResourceUpdater();
 public:
 	HANDLE Get() const;
 	bool Commit();
