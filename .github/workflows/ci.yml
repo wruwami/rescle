@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }} / Python ${{ matrix.python }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, python: '3.12' }
+          - { arch: x86, python: '3.12' }
+          - { arch: x64, python: '3.8' }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip setuptools wheel swig
+
+      - name: Build extension
+        run: python setup.py build_ext --inplace
+
+      - name: Build sample executable
+        working-directory: tests/fixture
+        run: |
+          rc /nologo /fo sample.res sample.rc
+          cl /nologo sample.c sample.res /Fe:sample.exe
+
+      - name: Run tests
+        env:
+          RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
+        run: python tests/test_rescle.py
+
+  windows-py27:
+    name: Windows ${{ matrix.arch }} / Python 2.7
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Python 2.7 and SWIG 4.0.2
+        shell: pwsh
+        run: |
+          # setup-python no longer ships 2.7; SWIG 4.1+ cannot target Python 2.
+          $x86 = if ('${{ matrix.arch }}' -eq 'x86') { '--forcex86' } else { '' }
+          choco install python2 -y --no-progress $x86
+          # SWIG 4.0.2 with its Lib directory (the Chocolatey package may not ship Lib)
+          choco install swig --version=4.0.2 -y --no-progress --allow-downgrade --force
+          $swg = Get-ChildItem C:\ProgramData\chocolatey\lib\swig -Recurse -Filter swig.swg -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($swg) {
+            $lib = $swg.DirectoryName
+            $exe = Get-ChildItem C:\ProgramData\chocolatey\lib\swig -Recurse -Filter swig.exe | Select-Object -First 1
+          } else {
+            Invoke-WebRequest -UserAgent 'Wget' -Uri 'https://sourceforge.net/projects/swig/files/swigwin/swigwin-4.0.2/swigwin-4.0.2.zip/download' -OutFile swigwin.zip
+            Expand-Archive swigwin.zip -DestinationPath C:\swigwin
+            $lib = 'C:\swigwin\swigwin-4.0.2\Lib'
+            $exe = Get-Item C:\swigwin\swigwin-4.0.2\swig.exe
+          }
+          $exe.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SWIG_LIB=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $env:SWIG_LIB = $lib
+          C:\Python27\python.exe -c "import sys, struct; print(sys.version); print(struct.calcsize('P') * 8)"
+          & $exe.FullName -version
+          & $exe.FullName -swiglib
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Build extension
+        env:
+          # let distutils use the compiler from the environment instead of VS2008
+          DISTUTILS_USE_SDK: '1'
+          MSSdk: '1'
+        run: C:\Python27\python.exe setup.py build_ext --inplace
+
+      - name: Build sample executable
+        working-directory: tests/fixture
+        run: |
+          rc /nologo /fo sample.res sample.rc
+          cl /nologo sample.c sample.res /Fe:sample.exe
+
+      - name: Run tests
+        env:
+          RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
+        run: C:\Python27\python.exe tests/test_rescle.py
+
+  mingw-syntax:
+    name: MinGW x64 syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW and SWIG
+        run: sudo apt-get update -q && sudo apt-get install -y -q g++-mingw-w64-x86-64 swig
+      - name: Check rescle.cpp
+        run: |
+          # MinGW has no ATL; stub the one class rescle.cpp uses.
+          mkdir -p stub
+          printf '%s\n' '#pragma once' '#include <windows.h>' '#include <string>' \
+            'class CStringW { std::wstring s; public:' \
+            ' BOOL LoadString(HINSTANCE, UINT, WORD){ return FALSE; }' \
+            ' wchar_t* GetBuffer(){ return &s[0]; } };' > stub/atlstr.h
+          x86_64-w64-mingw32-g++ -fsyntax-only -Wall -DUNICODE -D_UNICODE -Istub rescle.cpp
+      - name: Generate SWIG wrapper
+        run: swig -python -c++ -o /tmp/rescle_wrap.cpp -outdir /tmp rescle.i
+
+  api-compat:
+    name: Python API compatibility with master
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install SWIG
+        run: sudo apt-get update -q && sudo apt-get install -y -q swig
+      - name: Generate Python modules for master and this revision
+        run: |
+          mkdir -p /tmp/old /tmp/new
+          git show origin/master:rescle.i > /tmp/old/rescle.i
+          cp rescle.i /tmp/new/rescle.i
+          for d in /tmp/old /tmp/new; do (cd $d && swig -python -c++ -o wrap.cpp -outdir . rescle.i); done
+      - name: Compare public API
+        run: python3 tests/check_api_compat.py /tmp/old/rescle.py /tmp/new/rescle.py

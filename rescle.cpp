@@ -38,7 +38,7 @@ struct Translate
     WORD wCodePage;
 };
 
-unsigned short round( const unsigned short& value, const unsigned short& modula = 4 ) {
+unsigned short roundUp( const unsigned short& value, const unsigned short& modula = 4 ) {
 	return value + ( ( value % modula > 0 ) ? ( modula - value % modula ) : 0 );
 }
 
@@ -46,7 +46,7 @@ unsigned short VersionStampValue::GetLength( const bool& rounding ) const {
 	unsigned short bytes = sizeof(VS_VERSION_HEADER);
 	bytes += static_cast<unsigned short>( szKey.length() + 1 ) * sizeof(wchar_t);
 	bytes += static_cast<unsigned short>( Data.size() );
-	return rounding ? round( bytes, 4 ) : bytes;
+	return rounding ? roundUp( bytes, 4 ) : bytes;
 }
 
 ResourceUpdater::ResourceUpdater() : hModule( NULL ) {
@@ -111,7 +111,7 @@ bool ResourceUpdater::ChangeVersionString( const WORD& languageId, const WCHAR* 
 			if ( j->szKey == nameStr ) {
 				std::wstring valueStr( value );
 				size_t sizeWithoutNull = ( valueStr.size() + 0 ) * 2; // not null-terminated.
-				size_t sizeWithNull = round( ( valueStr.size() + 1 ) * 2 ); // null-terminated.
+				size_t sizeWithNull = roundUp( ( valueStr.size() + 1 ) * 2 ); // null-terminated.
 				j->Data.resize( sizeWithNull );
 				memset( &(j->Data[0]), 0, j->Data.size() );
 				memcpy( &(j->Data[0]), &valueStr[0], sizeWithoutNull );
@@ -317,7 +317,7 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 			VS_VERSION_ROOT* root = (VS_VERSION_ROOT*) entry;
 			bytes = entry->Header.wKeyLength;
 		} else if ( entry->Header.wKeyLength > 0 ) {
-			bytes = round( entry->Header.wKeyLength * sizeof(wchar_t) ); // unicode 16.
+			bytes = roundUp( entry->Header.wKeyLength * sizeof(wchar_t) ); // unicode 16.
 		} else {
 			bytes = entry->Header.wKeyLength;
 		}
@@ -326,11 +326,11 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 		i += sizeof(VS_VERSION_HEADER);
 		i += static_cast<unsigned short>( wcslen( entry->szKey ) + 1 ) * sizeof(wchar_t); // unicode 16.
 		if ( bytes > 0 ) {
-			wchar_t* value = (wchar_t*) ( pTop + round( i ) );
+			wchar_t* value = (wchar_t*) ( pTop + roundUp( i ) );
 			h.Data.resize( bytes );
 			memcpy( &h.Data[0], value, bytes );
 		}
-		i = round( i + bytes );
+		i = roundUp( i + bytes );
 
 		h.wOffset = 0;
 		h.wLength = 0;
@@ -373,7 +373,7 @@ bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vec
 		}
 	}
 	values[values.size() - 2].wLength = verFileInfoSize;
-	values[values.size() - 1].wLength = round( values[values.size() - 1].GetLength( false ) + values[values.size() - 1].wKeyLength );
+	values[values.size() - 1].wLength = roundUp( values[values.size() - 1].GetLength( false ) + values[values.size() - 1].wKeyLength );
 
 	values[0].wKeyLength = static_cast<unsigned short>( values[0].Data.size() );
 	values[values.size() - 1].wKeyLength = static_cast<unsigned short>( values[values.size() - 1].Data.size() );
@@ -401,7 +401,7 @@ bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vec
 			offset += bytes;
 
 			// padding
-			offset = round( offset );
+			offset = roundUp( offset );
 		}
 
 		pDst = pTop + offset;
@@ -444,13 +444,13 @@ bool ResourceUpdater::SerializeStringTable( const StringValues& values, const UI
 BOOL CALLBACK ResourceUpdater::OnEnumResourceLanguage( HANDLE hModule, LPCTSTR lpszType, LPCTSTR lpszName, WORD wIDLanguage, LONG_PTR lParam ) {
 	ResourceUpdater* instance = reinterpret_cast<ResourceUpdater*>( lParam );
 	if ( IS_INTRESOURCE( lpszName ) && IS_INTRESOURCE( lpszType ) ) {
-		UINT type1 = reinterpret_cast<UINT>( lpszType );
-		UINT type2 = reinterpret_cast<UINT>( RT_VERSION );
-		UINT type3 = reinterpret_cast<UINT>( RT_STRING );
+		UINT type1 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszType ) );
+		UINT type2 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( RT_VERSION ) );
+		UINT type3 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( RT_STRING ) );
 		if ( type1 == type2 ) {
-			instance->versionStampMap[ wIDLanguage ][ reinterpret_cast<UINT>( lpszName ) ].resize( 0 );
+			instance->versionStampMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) ].resize( 0 );
 		} else if ( type1 == type3 ) {
-			instance->stringTableMap[ wIDLanguage ][ reinterpret_cast<UINT>( lpszName ) - 1 ].resize( 0 );
+			instance->stringTableMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) - 1 ].resize( 0 );
 		}
 	}
 	return TRUE;

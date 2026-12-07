@@ -1,31 +1,9 @@
 %module rescle
 
-%typemap(in) wchar_t const * {
-	PyObject* tmp = $input;
-	bool isUnicode = PyUnicode_Check( tmp );
-	if ( isUnicode ) {
-		// ok.
-	} else if ( PyString_Check( tmp ) ) {
-		// convert.
-		tmp = PyUnicode_FromObject( tmp );
-	} else {
-	    SWIG_exception_fail(SWIG_ValueError, "Expected unicode string." ); 
-	}
-	
-	Py_ssize_t len = PyUnicode_GetSize( tmp );
-	wchar_t wcharBuf[1024]; memset( wcharBuf, 0, sizeof(wcharBuf) );
-	Py_ssize_t i = PyUnicode_AsWideChar( (PyUnicodeObject*) tmp, wcharBuf, len );
-	wcharBuf[i] = 0;
-	$1 = wcharBuf;
-}
+%include <cwstring.i>
 
-%typemap(in) WORD {
-	$1 = PyInt_AsLong($input);
-}
-
-%typemap(in) UINT {
-	$1 = PyInt_AsLong($input);
-}
+typedef unsigned short WORD;
+typedef unsigned int UINT;
 
 %{
 #include <stdio.h>
