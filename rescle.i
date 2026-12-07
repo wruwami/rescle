@@ -66,8 +66,8 @@ public:
 	bool Load( const wchar_t* filename );
 	bool ChangeVersionString( const WORD languageId, const wchar_t* name, const wchar_t* value );
 	bool ChangeString( WORD languageId, UINT id, const wchar_t* value );
-	bool ChangeVersionProductVersion( const WORD languageId, const UINT id, const unsigned char& v1, const unsigned char& v2, const unsigned char& v3, const unsigned char& v4 );
-	bool ChangeVersionFileVersion( const WORD languageId, const UINT id, const unsigned char& v1, const unsigned char& v2, const unsigned char& v3, const unsigned char& v4 );
+	bool ChangeVersionProductVersion( const WORD languageId, const UINT id, const WORD v1, const WORD v2, const WORD v3, const WORD v4 );
+	bool ChangeVersionFileVersion( const WORD languageId, const UINT id, const WORD v1, const WORD v2, const WORD v3, const WORD v4 );
 	bool Commit();
 public:
 	static bool UpdateRaw( const wchar_t* filename, const WORD& languageId, const wchar_t* type, const UINT& id, const void* data, const size_t& dataSize, const bool& deleteOld );
