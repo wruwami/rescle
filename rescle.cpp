@@ -200,7 +200,7 @@ bool ResourceUpdater::Commit() {
 	FreeLibrary( hModule );
 	hModule = NULL;
 
-	ScopedResourceUpdater ru( filename.c_str(), false );
+	ScopedResoueceUpdater ru( filename.c_str(), false );
 	if ( ru.Get() == NULL ) {
 		return false;
 	}
@@ -255,7 +255,6 @@ bool ResourceUpdater::GetResourcePointer( const HMODULE& hModule, const WORD& la
 
 	HRSRC hRsrc = FindResourceEx( hModule, type, MAKEINTRESOURCE( id ), languageId );
 	if ( hRsrc == NULL ) {
-		DWORD e = GetLastError();
 		return false;
 	}
 
@@ -289,7 +288,7 @@ bool ResourceUpdater::UpdateRaw
 , const size_t& dataSize
 , const bool& deleteOld ) {
 	
-	ScopedResourceUpdater ru( filename, deleteOld );
+	ScopedResoueceUpdater ru( filename, deleteOld );
 	if ( ru.Get() == NULL ) {
 		return false;
 	}
@@ -318,7 +317,6 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 
 		unsigned short bytes = 0;
 		if ( entry->Header.wType == 0 ) {
-			VS_VERSION_ROOT* root = (VS_VERSION_ROOT*) entry;
 			bytes = entry->Header.wKeyLength;
 		} else if ( entry->Header.wKeyLength > 0 ) {
 			bytes = roundUp( entry->Header.wKeyLength * sizeof(wchar_t) ); // unicode 16.
@@ -476,28 +474,28 @@ BOOL CALLBACK ResourceUpdater::OnEnumResourceName( HMODULE hModule, LPCTSTR lpsz
 	return TRUE;
 }
 
-ScopedResourceUpdater::ScopedResourceUpdater( const TCHAR* filename, const bool& deleteOld )
+ScopedResoueceUpdater::ScopedResoueceUpdater( const TCHAR* filename, const bool& deleteOld )
 : handle( NULL )
 , commited( false ) {
 	handle = BeginUpdateResource( filename, deleteOld ? TRUE : FALSE );
 }
 
-ScopedResourceUpdater::~ScopedResourceUpdater() {
+ScopedResoueceUpdater::~ScopedResoueceUpdater() {
 	if ( ! commited ) {
 		EndUpdate( false );
 	}
 }
 
-HANDLE ScopedResourceUpdater::Get() const {
+HANDLE ScopedResoueceUpdater::Get() const {
 	return handle;
 }
 
-bool ScopedResourceUpdater::Commit() {
+bool ScopedResoueceUpdater::Commit() {
 	commited = true;
 	return EndUpdate( true );
 }
 
-bool ScopedResourceUpdater::EndUpdate( const bool& doesCommit ) {
+bool ScopedResoueceUpdater::EndUpdate( const bool& doesCommit ) {
 	BOOL fDiscard = doesCommit ? FALSE : TRUE;
 	BOOL bResult = EndUpdateResource( handle, fDiscard );
 	return bResult ? true : false;
