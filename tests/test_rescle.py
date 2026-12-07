@@ -144,7 +144,6 @@ class ResourceUpdaterTest(unittest.TestCase):
         self.assertFalse(ru.ChangeVersionString(LANG, u'NoSuchKey', u'v'))
         self.assertFalse(ru.ChangeVersionString(0x0412, u'CompanyName', u'v'))
 
-    @unittest.expectedFailure  # one-character values read back empty; fixed in the next PR
     def test_change_short_version_strings(self):
         self.check_version_strings({
             u'ProductName': u'x',
@@ -166,7 +165,6 @@ class ResourceUpdaterTest(unittest.TestCase):
     def test_change_fixed_versions(self):
         self.check_fixed_versions((1, 2, 3, 4), (9, 10, 11, 12))
 
-    @unittest.expectedFailure  # components are limited to 0-255; fixed in the next PR
     def test_change_fixed_versions_16bit(self):
         self.check_fixed_versions((256, 1000, 0, 1), (300, 65535, 0, 1000))
 
