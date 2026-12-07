@@ -126,6 +126,7 @@ class ResourceUpdaterTest(unittest.TestCase):
             u'FileDescription': u'한국어, 日本語, Unicode.',
             u'ProductName': u'x',
             u'InternalName': u'odd',
+            u'OriginalFilename': u'',
         }
 
         def change(ru):
@@ -138,7 +139,7 @@ class ResourceUpdaterTest(unittest.TestCase):
         info = read_version_info(self.exe)
         for name, value in values.items():
             self.assertEqual(query_string(info, name), value, name)
-        self.assertEqual(query_string(info, u'OriginalFilename'), u'sample.exe')
+        self.assertEqual(query_string(info, u'FileVersion'), u'0.0.0.1')
 
     def test_change_fixed_versions(self):
         def change(ru):
