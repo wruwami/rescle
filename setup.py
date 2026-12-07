@@ -7,7 +7,7 @@ except ImportError:
 setup(
 	name='rescle',
 	version='1.0',
-	description='Rescle(RESource Command Line Editor) is not a resource compiler, but poweful tool for Windows application developers. ',
+	description='Rescle(RESource Command Line Editor) is not a resource compiler, but powerful tool for Windows application developers. ',
 	author='OKUMURA Yoshio',
 	author_email='yoshio.okumura@gmail.com',
 	license="new BSD",

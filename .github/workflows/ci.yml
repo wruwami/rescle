@@ -121,7 +121,7 @@ jobs:
             'class CStringW { std::wstring s; public:' \
             ' BOOL LoadString(HINSTANCE, UINT, WORD){ return FALSE; }' \
             ' wchar_t* GetBuffer(){ return &s[0]; } };' > stub/atlstr.h
-          x86_64-w64-mingw32-g++ -fsyntax-only -Wall -DUNICODE -D_UNICODE -Istub rescle.cpp
+          x86_64-w64-mingw32-g++ -fsyntax-only -Wall -Werror -DUNICODE -D_UNICODE -Istub rescle.cpp
       - name: Generate SWIG wrapper
         run: swig -python -c++ -o /tmp/rescle_wrap.cpp -outdir /tmp rescle.i
 

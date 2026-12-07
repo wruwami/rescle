@@ -209,13 +209,10 @@ bool ResourceUpdater::Commit() {
 	for ( VersionStampMap::iterator i = versionStampMap.begin(); i != versionStampMap.end(); i++ ) {
 		for ( VersionStampTable::iterator j = i->second.begin(); j != i->second.end(); j++ ) {
 			std::vector<char> out;
-			WORD lang = i->first;
-			UINT id = j->first;
 			if ( ! SerializeVersionInfo( j->second, out ) ) {
 				return false;
 			}
 
-			Translate* t = (Translate*) &j->second[ j->second.size() - 1].Data[0];	
 			if ( ! UpdateResource
 				( ru.Get()
 				, RT_VERSION
@@ -258,7 +255,6 @@ bool ResourceUpdater::GetResourcePointer( const HMODULE& hModule, const WORD& la
 
 	HRSRC hRsrc = FindResourceEx( hModule, type, MAKEINTRESOURCE( id ), languageId );
 	if ( hRsrc == NULL ) {
-		DWORD e = GetLastError();
 		return false;
 	}
 
@@ -321,7 +317,6 @@ bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, Ver
 
 		unsigned short bytes = 0;
 		if ( entry->Header.wType == 0 ) {
-			VS_VERSION_ROOT* root = (VS_VERSION_ROOT*) entry;
 			bytes = entry->Header.wKeyLength;
 		} else if ( entry->Header.wKeyLength > 0 ) {
 			bytes = roundUp( entry->Header.wKeyLength * sizeof(wchar_t) ); // unicode 16.
@@ -503,6 +498,5 @@ bool ScopedResoueceUpdater::Commit() {
 bool ScopedResoueceUpdater::EndUpdate( const bool& doesCommit ) {
 	BOOL fDiscard = doesCommit ? FALSE : TRUE;
 	BOOL bResult = EndUpdateResource( handle, fDiscard );
-	DWORD e = GetLastError();
 	return bResult ? true : false;
 }
