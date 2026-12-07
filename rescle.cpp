@@ -391,12 +391,21 @@ bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vec
 	values[1].wLength = stringFileInfoSize;
 	values[2].wLength = localeSize;
 	for ( size_t i = 3; i < values.size() - 2; i++ ) {
-		unsigned short len = static_cast<unsigned short>( values[i].Data.size() ) / sizeof(wchar_t) - 1; // exclude null
-		values[i].wKeyLength = len;
-		values[i].wLength = values[i + 1].wOffset - values[i].wOffset;
-		if ( values[i].wKeyLength % 2 == 1 ) {
-			values[i].wLength -= sizeof(wchar_t);
+		// wValueLength counts the characters of the value including its terminating NUL,
+		// as rc.exe writes it; Data may carry extra padding after the NUL.
+		const size_t maxChars = values[i].Data.size() / sizeof(wchar_t);
+		size_t chars = 0;
+		if ( maxChars > 0 ) {
+			chars = wcsnlen( reinterpret_cast<const wchar_t*>( &values[i].Data[0] ), maxChars );
+			if ( chars < maxChars ) {
+				chars++; // NUL
+			}
 		}
+		values[i].wKeyLength = static_cast<unsigned short>( chars );
+
+		// wLength covers header, key, padding and value, but not the padding after the value.
+		const unsigned short headerAndKey = roundUp( static_cast<unsigned short>( sizeof(VS_VERSION_HEADER) + ( values[i].szKey.size() + 1 ) * sizeof(wchar_t) ) );
+		values[i].wLength = headerAndKey + static_cast<unsigned short>( chars * sizeof(wchar_t) );
 	}
 	values[values.size() - 2].wLength = verFileInfoSize;
 	values[values.size() - 1].wLength = roundUp( values[values.size() - 1].GetLength( false ) + values[values.size() - 1].wKeyLength );
