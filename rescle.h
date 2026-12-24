@@ -20,15 +20,16 @@
 #define RU_VS_PRODUCT_VERSION   L"ProductVersion"
 #define RU_VS_SPECIAL_BUILD     L"SpecialBuild"
 
+// a node of the VERSIONINFO tree:
+// VS_VERSION_INFO > StringFileInfo > StringTable(s) > strings, and VS_VERSION_INFO > VarFileInfo > Translation.
 class VersionStampValue {
 public:
-	unsigned short wOffset;
-	unsigned short wLength;
-	unsigned short wKeyLength;
-	unsigned short wType;
+	VersionStampValue() : wType( 0 ) {}
+public:
+	unsigned short wType; // 1: Data is text, 0: Data is binary.
 	std::wstring szKey;
 	std::vector<char> Data;
-	unsigned short GetLength( const bool& rounding = true ) const;
+	std::vector<VersionStampValue> Children;
 };
 
 class ResourceUpdater {
@@ -39,7 +40,7 @@ public:
 	typedef std::map<WORD,StringTable> StringTableMap;
 
 	typedef std::vector<VersionStampValue> VersionStampValues;
-	typedef std::map<UINT,VersionStampValues> VersionStampTable;
+	typedef std::map<UINT,VersionStampValue> VersionStampTable;
 	typedef std::map<WORD,VersionStampTable> VersionStampMap;
 public:
 	ResourceUpdater();
@@ -57,8 +58,8 @@ public:
 	static bool UpdateRaw( const TCHAR* filename, const WORD& languageId, const TCHAR* type, const UINT& id, const void* data, const size_t& dataSize, const bool& deleteOld );
 	static bool GetResourcePointer( const HMODULE& hModule, const WORD& languageId, const int& id, const TCHAR* type, void*& data, size_t& dataSize );
 private:
-	bool Deserialize( const void* data, const size_t& dataSize, VersionStampValues& values );
-	bool SerializeVersionInfo( VersionStampValues& values, std::vector<char>& out );
+	bool Deserialize( const void* data, const size_t& dataSize, VersionStampValue& root );
+	bool SerializeVersionInfo( const VersionStampValue& root, std::vector<char>& out );
 	bool SerializeStringTable( const StringValues& values, const UINT& blockId, std::vector<char>& out );
 private:
 	// not thread-safe

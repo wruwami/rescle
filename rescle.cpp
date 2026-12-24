@@ -11,13 +11,6 @@ typedef struct _VS_VERSION_HEADER {
 #pragma pack(pop)
 
 #pragma pack(push,1)
-typedef struct _VS_VERSION_STRING {
-	VS_VERSION_HEADER Header;
-	WCHAR szKey[1];
-} VS_VERSION_STRING;
-#pragma pack(pop)
-
-#pragma pack(push,1)
 typedef struct _VS_VERSION_ROOT_INFO {
 	WCHAR szKey[16];
 	WORD  Padding1[1];
@@ -38,15 +31,163 @@ struct Translate
     WORD wCodePage;
 };
 
-unsigned short roundUp( const unsigned short& value, const unsigned short& modula = 4 ) {
+static size_t roundUp( const size_t& value, const size_t& modula = 4 ) {
 	return value + ( ( value % modula > 0 ) ? ( modula - value % modula ) : 0 );
 }
 
-unsigned short VersionStampValue::GetLength( const bool& rounding ) const {
-	unsigned short bytes = sizeof(VS_VERSION_HEADER);
-	bytes += static_cast<unsigned short>( szKey.length() + 1 ) * sizeof(wchar_t);
-	bytes += static_cast<unsigned short>( Data.size() );
-	return rounding ? roundUp( bytes, 4 ) : bytes;
+// VS_VERSION_INFO(0) > StringFileInfo(1) > StringTable(2) > string(3)
+static const int MAX_VERSION_DEPTH = 3;
+
+static bool IsZero( const char* begin, const char* end ) {
+	for ( ; begin < end; begin++ ) {
+		if ( *begin != 0 ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Reads the value of a string. Tools disagree on its length (without the NUL, or in bytes), so when
+// valueSize does not cover a NUL-terminated text, take everything up to the end of the node.
+static void ReadStringValue( const char* begin, const char* end, const size_t& valueSize, VersionStampValue& node ) {
+	const size_t size = end - begin;
+	if ( node.wType == 0 ) {
+		node.Data.assign( begin, end );
+		return;
+	}
+	if ( valueSize >= sizeof(wchar_t) && valueSize <= size
+		&& IsZero( begin + valueSize - sizeof(wchar_t), end ) ) {
+		node.Data.assign( begin, begin + valueSize );
+		return;
+	}
+	size_t used = size / sizeof(wchar_t) * sizeof(wchar_t);
+	while ( used > 0 && IsZero( begin + used - sizeof(wchar_t), begin + used ) ) {
+		used -= sizeof(wchar_t);
+	}
+	if ( used > 0 ) {
+		node.Data.assign( begin, begin + used );
+		node.Data.resize( used + sizeof(wchar_t) ); // NUL
+	}
+}
+
+// Reads the node at pTop + offset, which must fit before end. next receives the offset where the node ends.
+static bool ReadVersionNode( const char* pTop, const size_t& dataSize, const size_t& offset, const size_t& end, const int& depth, VersionStampValue& node, size_t& next ) {
+	VS_VERSION_HEADER header;
+	if ( end - offset < sizeof(header) ) {
+		return false;
+	}
+	memcpy( &header, pTop + offset, sizeof(header) );
+	if ( header.wLength < sizeof(header) ) {
+		return false;
+	}
+
+	size_t nodeEnd = offset + header.wLength;
+	if ( nodeEnd > end ) {
+		// The root may claim more than the resource holds, and older versions of rescle wrote
+		// StringFileInfo and StringTable 2 bytes short. Anything else is broken.
+		if ( depth > 0 && nodeEnd - end > 3 ) {
+			return false;
+		}
+		nodeEnd = end;
+	}
+
+	size_t pos = offset + sizeof(header);
+	const wchar_t* key = reinterpret_cast<const wchar_t*>( pTop + pos );
+	// Older versions of rescle also cut the NUL off the key of an empty string.
+	size_t keyEnd = nodeEnd + sizeof(wchar_t) < dataSize ? nodeEnd + sizeof(wchar_t) : dataSize;
+	size_t keyMax = ( keyEnd - pos ) / sizeof(wchar_t);
+	size_t keyLength = wcsnlen( key, keyMax );
+	if ( keyLength == keyMax ) {
+		return false; // key is not NUL-terminated
+	}
+	node.wType = depth == 0 ? 0 : header.wType; // the root holds a VS_FIXEDFILEINFO.
+	node.szKey.assign( key, keyLength );
+	pos = roundUp( pos + ( keyLength + 1 ) * sizeof(wchar_t) );
+
+	// wKeyLength is the value length: characters for text, bytes for binary.
+	size_t valueSize = header.wKeyLength;
+	if ( node.wType != 0 ) {
+		valueSize *= sizeof(wchar_t);
+	}
+	if ( depth == MAX_VERSION_DEPTH ) {
+		if ( pos < nodeEnd ) {
+			ReadStringValue( pTop + pos, pTop + nodeEnd, valueSize, node );
+		}
+	} else if ( valueSize > 0 && pos < nodeEnd ) {
+		if ( valueSize > nodeEnd - pos ) {
+			if ( node.wType == 0 ) {
+				return false;
+			}
+			// some tools count text in bytes.
+			valueSize = ( nodeEnd - pos ) / sizeof(wchar_t) * sizeof(wchar_t);
+		}
+		node.Data.assign( pTop + pos, pTop + pos + valueSize );
+		pos += valueSize;
+	}
+
+	if ( depth < MAX_VERSION_DEPTH ) {
+		for ( pos = roundUp( pos ); pos < nodeEnd && nodeEnd - pos >= sizeof(header); pos = roundUp( pos ) ) {
+			WORD childLength = 0;
+			memcpy( &childLength, pTop + pos, sizeof(childLength) );
+			if ( childLength == 0 ) {
+				if ( ! IsZero( pTop + pos, pTop + nodeEnd ) ) {
+					return false;
+				}
+				break; // trailing padding
+			}
+			node.Children.push_back( VersionStampValue() );
+			size_t childEnd = 0;
+			if ( ! ReadVersionNode( pTop, dataSize, pos, nodeEnd, depth + 1, node.Children.back(), childEnd ) ) {
+				return false;
+			}
+			pos = childEnd;
+		}
+	}
+
+	next = nodeEnd;
+	return true;
+}
+
+// Appends the node to out. Lengths are cut to WORD here; SerializeVersionInfo rejects a tree that is too large.
+static void WriteVersionNode( const VersionStampValue& node, std::vector<char>& out ) {
+	out.resize( roundUp( out.size() ) );
+	const size_t offset = out.size();
+
+	VS_VERSION_HEADER header;
+	out.resize( offset + sizeof(header) );
+
+	const char* key = reinterpret_cast<const char*>( node.szKey.c_str() );
+	out.insert( out.end(), key, key + ( node.szKey.length() + 1 ) * sizeof(wchar_t) );
+	out.resize( roundUp( out.size() ) ); // even without a value: VerQueryValue does not find the string otherwise.
+	out.insert( out.end(), node.Data.begin(), node.Data.end() );
+
+	for ( size_t i = 0; i < node.Children.size(); i++ ) {
+		WriteVersionNode( node.Children[i], out );
+	}
+
+	header.wLength = static_cast<WORD>( out.size() - offset );
+	header.wKeyLength = static_cast<WORD>( node.wType != 0 ? node.Data.size() / sizeof(wchar_t) : node.Data.size() );
+	header.wType = node.wType;
+	memcpy( &out[offset], &header, sizeof(header) );
+}
+
+// Changes the string in one StringTable.
+static bool ChangeStringInTable( VersionStampValue& table, const std::wstring& name, const std::wstring& value ) {
+	for ( size_t i = 0; i < table.Children.size(); i++ ) {
+		VersionStampValue& entry = table.Children[i];
+		if ( entry.szKey == name ) {
+			const char* text = reinterpret_cast<const char*>( value.c_str() );
+			entry.wType = 1;
+			entry.Data.assign( text, text + ( value.length() + 1 ) * sizeof(wchar_t) ); // null-terminated, as rc.exe writes it.
+			return true;
+		}
+	}
+	return false;
+}
+
+// The first 4 of the 8 hex digits in a StringTable key are its language.
+static bool IsTableOfLanguage( const VersionStampValue& table, const WORD& languageId ) {
+	return table.szKey.length() == 8 && wcstoul( table.szKey.substr( 0, 4 ).c_str(), NULL, 16 ) == languageId;
 }
 
 ResourceUpdater::ResourceUpdater() : hModule( NULL ) {
@@ -104,19 +245,36 @@ bool ResourceUpdater::ChangeVersionString( const WORD& languageId, const WCHAR* 
 
 	VersionStampTable& table = versionStampMap[ languageId ];
 
-	std::wstring nameStr( name );
-
 	for ( VersionStampTable::iterator i = table.begin(); i != table.end(); i++ ) {
-		for ( VersionStampValues::iterator j = i->second.begin(); j != i->second.end(); j++ ) {
-			if ( j->szKey == nameStr ) {
-				std::wstring valueStr( value );
-				size_t sizeWithoutNull = ( valueStr.size() + 0 ) * 2; // not null-terminated.
-				size_t sizeWithNull = roundUp( ( valueStr.size() + 1 ) * 2 ); // null-terminated.
-				j->Data.resize( sizeWithNull );
-				memset( &(j->Data[0]), 0, j->Data.size() );
-				memcpy( &(j->Data[0]), &valueStr[0], sizeWithoutNull );
-				return true;
+		VersionStampValues& infos = i->second.Children;
+		bool hasLanguage = false;
+		bool changed = false;
+
+		// change every StringTable of the language (there is one per code page).
+		for ( size_t j = 0; j < infos.size(); j++ ) {
+			if ( infos[j].szKey != L"StringFileInfo" ) {
+				continue;
 			}
+			for ( size_t k = 0; k < infos[j].Children.size(); k++ ) {
+				if ( IsTableOfLanguage( infos[j].Children[k], languageId ) ) {
+					hasLanguage = true;
+					changed = ChangeStringInTable( infos[j].Children[k], name, value ) || changed;
+				}
+			}
+		}
+
+		// The table's language can differ from the resource's (e.g. 000004b0): use the first table with the name.
+		for ( size_t j = 0; j < infos.size() && ! hasLanguage && ! changed; j++ ) {
+			if ( infos[j].szKey != L"StringFileInfo" ) {
+				continue;
+			}
+			for ( size_t k = 0; k < infos[j].Children.size() && ! changed; k++ ) {
+				changed = ChangeStringInTable( infos[j].Children[k], name, value );
+			}
+		}
+
+		if ( changed ) {
+			return true;
 		}
 	}
 	return false;
@@ -136,11 +294,11 @@ bool ResourceUpdater::ChangeVersionProductVersion( const WORD& languageId, const
 	}
 
 	VersionStampTable& table = versionStampMap[ languageId ];
-	if ( table.find( id ) == table.end() || table[id].empty() || table[id][0].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
+	if ( table.find( id ) == table.end() || table[id].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
 		return false;
 	}
 
-	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id][0].Data[0]);
+	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id].Data[0]);
 	
 	root->dwProductVersionMS = static_cast<DWORD>( v1 ) << 16 | v2;
 	root->dwProductVersionLS = static_cast<DWORD>( v3 ) << 16 | v4;
@@ -154,11 +312,11 @@ bool ResourceUpdater::ChangeVersionFileVersion( const WORD& languageId, const UI
 	}
 
 	VersionStampTable& table = versionStampMap[ languageId ];
-	if ( table.find( id ) == table.end() || table[id].empty() || table[id][0].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
+	if ( table.find( id ) == table.end() || table[id].Data.size() < sizeof(VS_FIXEDFILEINFO) ) {
 		return false;
 	}
 
-	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id][0].Data[0]);
+	VS_FIXEDFILEINFO* root = (VS_FIXEDFILEINFO*) &(table[id].Data[0]);
 	
 	root->dwFileVersionMS = static_cast<DWORD>( v1 ) << 16 | v2;
 	root->dwFileVersionLS = static_cast<DWORD>( v3 ) << 16 | v4;
@@ -300,128 +458,16 @@ bool ResourceUpdater::UpdateRaw
 	}
 }
 
-bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, VersionStampValues& values ) {
-	unsigned char* pTop = reinterpret_cast<unsigned char*>( const_cast<void*>( data ) );
-
-	// wLength is a WORD, so a version resource fits in 64KB; this also keeps the offsets below from wrapping.
-	if ( dataSize > 0xFFFC ) {
-		return false;
-	}
-
-	// 4 byte alignment
-	for ( unsigned short i = 0; i < dataSize; ) {
-		if ( dataSize - i < sizeof(VS_VERSION_HEADER) ) {
-			break; // trailing padding
-		}
-		VS_VERSION_STRING* entry = reinterpret_cast<VS_VERSION_STRING*>( pTop + i );
-
-		unsigned short bytes = 0;
-		if ( entry->Header.wType == 0 ) {
-			bytes = entry->Header.wKeyLength;
-		} else if ( entry->Header.wKeyLength > 0 ) {
-			bytes = roundUp( entry->Header.wKeyLength * sizeof(wchar_t) ); // unicode 16.
-		} else {
-			bytes = entry->Header.wKeyLength;
-		}
-
-		VersionStampValue h;
-		i += sizeof(VS_VERSION_HEADER);
-		size_t keyLength = wcsnlen( entry->szKey, ( dataSize - i ) / sizeof(wchar_t) );
-		if ( keyLength == ( dataSize - i ) / sizeof(wchar_t) ) {
-			return false; // key is not NUL-terminated
-		}
-		i += static_cast<unsigned short>( keyLength + 1 ) * sizeof(wchar_t); // unicode 16.
-		if ( bytes > 0 ) {
-			if ( roundUp( i ) + bytes > dataSize ) {
-				return false;
-			}
-			wchar_t* value = (wchar_t*) ( pTop + roundUp( i ) );
-			h.Data.resize( bytes );
-			memcpy( &h.Data[0], value, bytes );
-		}
-		i = roundUp( i + bytes );
-
-		h.wOffset = 0;
-		h.wLength = 0;
-		h.wKeyLength = 0;
-		h.wType = 0;
-		h.szKey = entry->szKey;
-		values.push_back( h );
-	}
-	return true;
+bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, VersionStampValue& root ) {
+	root = VersionStampValue();
+	size_t next = 0;
+	return ReadVersionNode( static_cast<const char*>( data ), dataSize, 0, dataSize, 0, root, next );
 }
 
-bool ResourceUpdater::SerializeVersionInfo( VersionStampValues& values, std::vector<char>& out ) {
-	// expects: VS_VERSIONINFO, StringFileInfo, StringTable, (strings...), VarFileInfo, Translation.
-	if ( values.size() < 5 ) {
-		return false;
-	}
-
-	// set type.
-	for ( size_t i = 1; i < values.size() - 1; i++ ) {
-		values[i].wType = 1;
-	}
-
-	// calc offset all.
-	// calc tree size.
-	unsigned short rootSize = 0;
-	for ( size_t i = 0; i < values.size(); i++ ) {
-		values[i].wOffset = rootSize;
-		rootSize += values[i].GetLength();
-	}
-	
-	unsigned short stringFileInfoSize = values[values.size() - 2].wOffset - values[1].wOffset - 2;
-	unsigned short localeSize = values[values.size() - 2].wOffset - values[2].wOffset - 2;
-	unsigned short verFileInfoSize = rootSize - values[values.size() - 2].wOffset;
-
-	// set length
-	values[0].wLength = rootSize;
-	values[1].wLength = stringFileInfoSize;
-	values[2].wLength = localeSize;
-	for ( size_t i = 3; i < values.size() - 2; i++ ) {
-		// value length in characters including the terminating null, as rc.exe writes it.
-		unsigned short len = values[i].Data.empty() ? 0 : static_cast<unsigned short>( wcsnlen( (const wchar_t*) &values[i].Data[0], values[i].Data.size() / sizeof(wchar_t) - 1 ) + 1 );
-		values[i].wKeyLength = len;
-		values[i].wLength = roundUp( static_cast<unsigned short>( sizeof(VS_VERSION_HEADER) + ( values[i].szKey.size() + 1 ) * sizeof(wchar_t) ) ) + len * sizeof(wchar_t);
-	}
-	values[values.size() - 2].wLength = verFileInfoSize;
-	values[values.size() - 1].wLength = roundUp( values[values.size() - 1].GetLength( false ) + values[values.size() - 1].wKeyLength );
-
-	values[0].wKeyLength = static_cast<unsigned short>( values[0].Data.size() );
-	values[values.size() - 1].wKeyLength = static_cast<unsigned short>( values[values.size() - 1].Data.size() );
-
-	out.resize( values[0].wLength );
-
-	unsigned short offset = 0;
-	char* pTop = &out[0];
-	char* pDst = pTop;
-	for ( size_t i = 0; i < values.size(); i++ ) {
-		offset = values[i].wOffset;
-		pDst = pTop + offset;
-		// copy 6 bytes.
-		{
-			unsigned short bytes = sizeof(VS_VERSION_HEADER);
-			char* pSrc = (char*) &(values[i].wLength);
-			memcpy( pDst, pSrc, bytes );
-			offset += bytes;
-			pDst += bytes;
-			pSrc += bytes;
-
-			// copy key.
-			bytes = static_cast<unsigned short>( values[i].szKey.size() + 1 ) * sizeof(wchar_t);
-			memcpy( pDst, &values[i].szKey[0], bytes );
-			offset += bytes;
-
-			// padding
-			offset = roundUp( offset );
-		}
-
-		pDst = pTop + offset;
-		if ( values[i].Data.size() > 0 ) {
-			memcpy( pDst, &values[i].Data[0], values[i].Data.size() );
-		}
-	}
-	return true;
+bool ResourceUpdater::SerializeVersionInfo( const VersionStampValue& root, std::vector<char>& out ) {
+	out.clear();
+	WriteVersionNode( root, out );
+	return out.size() <= 0xFFFF; // wLength is a WORD.
 }
 
 bool ResourceUpdater::SerializeStringTable( const StringValues& values, const UINT& blockId, std::vector<char>& out ) {
@@ -460,7 +506,7 @@ BOOL CALLBACK ResourceUpdater::OnEnumResourceLanguage( HANDLE hModule, LPCTSTR l
 		UINT type2 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( RT_VERSION ) );
 		UINT type3 = static_cast<UINT>( reinterpret_cast<ULONG_PTR>( RT_STRING ) );
 		if ( type1 == type2 ) {
-			instance->versionStampMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) ].resize( 0 );
+			instance->versionStampMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) ] = VersionStampValue();
 		} else if ( type1 == type3 ) {
 			instance->stringTableMap[ wIDLanguage ][ static_cast<UINT>( reinterpret_cast<ULONG_PTR>( lpszName ) ) - 1 ].resize( 0 );
 		}
