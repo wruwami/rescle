@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import os
+
 try:
 	from setuptools import setup, Extension
 	from setuptools.command.build_py import build_py
@@ -11,6 +13,9 @@ class build_py_after_ext(build_py):
 	# SWIG generates rescle.py during build_ext, so it has to run before
 	# build_py collects the modules; otherwise only _rescle.pyd is installed.
 	def run(self):
+		if not os.path.exists('rescle.py'):
+			# an up-to-date .pyd in build/ would make build_ext skip SWIG.
+			self.get_finalized_command('build_ext').force = True
 		self.run_command('build_ext')
 		build_py.run(self)
 
