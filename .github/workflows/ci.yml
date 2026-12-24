@@ -49,6 +49,11 @@ jobs:
           RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
         run: python tests/test_rescle.py
 
+      - name: Run example tests
+        env:
+          RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
+        run: python tests/test_accelerator_example.py
+
   windows-py27:
     name: Windows ${{ matrix.arch }} / Python 2.7
     runs-on: windows-latest
@@ -105,6 +110,11 @@ jobs:
         env:
           RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
         run: C:\Python27\python.exe tests/test_rescle.py
+
+      - name: Run example tests
+        env:
+          RESCLE_SAMPLE_EXE: ${{ github.workspace }}\tests\fixture\sample.exe
+        run: C:\Python27\python.exe tests/test_accelerator_example.py
 
   mingw-syntax:
     name: MinGW x64 syntax check
