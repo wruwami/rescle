@@ -35,6 +35,12 @@ jobs:
       - name: Install build tools
         run: python -m pip install --upgrade pip setuptools wheel swig
 
+      # Must come before the in-place build, which leaves rescle.py in the source tree.
+      - name: Check that a clean build contains rescle.py
+        run: |
+          python setup.py build
+          if (-not (Test-Path build/lib*/rescle.py)) { throw 'rescle.py is missing from the build' }
+
       - name: Build extension
         run: python setup.py build_ext --inplace
 
@@ -87,6 +93,15 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.arch }}
+
+      # Must come before the in-place build, which leaves rescle.py in the source tree.
+      - name: Check that a clean build contains rescle.py
+        env:
+          DISTUTILS_USE_SDK: '1'
+          MSSdk: '1'
+        run: |
+          C:\Python27\python.exe setup.py build
+          if (-not (Test-Path build/lib*/rescle.py)) { throw 'rescle.py is missing from the build' }
 
       - name: Build extension
         env:
