@@ -158,9 +158,7 @@ static void WriteVersionNode( const VersionStampValue& node, std::vector<char>& 
 
 	const char* key = reinterpret_cast<const char*>( node.szKey.c_str() );
 	out.insert( out.end(), key, key + ( node.szKey.length() + 1 ) * sizeof(wchar_t) );
-	if ( ! node.Data.empty() || ! node.Children.empty() ) {
-		out.resize( roundUp( out.size() ) );
-	}
+	out.resize( roundUp( out.size() ) ); // even without a value: VerQueryValue does not find the string otherwise.
 	out.insert( out.end(), node.Data.begin(), node.Data.end() );
 
 	for ( size_t i = 0; i < node.Children.size(); i++ ) {

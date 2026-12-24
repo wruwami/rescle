@@ -286,6 +286,12 @@ class ResourceUpdaterTest(unittest.TestCase):
         self.edit(lambda ru: None)
         self.assertEqual(read_version_resource(self.exe), before)
 
+    def test_keeps_empty_string_with_padded_key(self):
+        data = version_info(string_file_info(node(BLOCK, children=[
+            node(u'OLESelfRegister'), string(u'ProductName', u'p')])))
+        self.check_round_trip(data)
+        self.assertEqual(query_string(read_version_info(self.exe), u'OLESelfRegister'), u'')
+
     def test_round_trip_multiple_string_tables(self):
         self.check_round_trip(version_info(
             string_file_info(string_table(u'040904b0', CompanyName=u'english', ProductName=u'p'),
@@ -346,7 +352,7 @@ class ResourceUpdaterTest(unittest.TestCase):
                 self.edit(lambda ru: self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'new')))
                 info = read_version_info(self.exe)
                 self.assertEqual(query_string(info, u'CompanyName'), u'new')
-                self.assertIn(query_string(info, u'Comments'), (u'', None))
+                self.assertEqual(query_string(info, u'Comments'), u'')
 
     def test_keeps_strings_with_unusual_value_lengths(self):
         # Some tools leave the NUL out of the length, count bytes, or use the binary type.
