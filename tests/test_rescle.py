@@ -102,12 +102,13 @@ def pad(data):
     return data + b'\0' * (-len(data) % 4)
 
 
-def node(key, value=b'', children=(), text=True):
+def node(key, value=b'', children=(), text=True, count=None):
     """Serialize one VERSIONINFO node; text values are counted in characters."""
     body = pad(b'\0' * 6 + (key + u'\0').encode('utf-16-le')) + value
     for child in children:
         body = pad(body) + child
-    count = len(value) // 2 if text else len(value)
+    if count is None:
+        count = len(value) // 2 if text else len(value)
     return struct.pack('<HHH', len(body), count, int(text)) + body[6:]
 
 
@@ -131,6 +132,12 @@ def var_file_info(*translations):
 def version_info(*children):
     fixed = struct.pack('<13I', 0xFEEF04BD, 0x10000, 0, 1, 0, 1, 0x3F, 0, 4, 1, 0, 0, 0)
     return node(u'VS_VERSION_INFO', fixed, children, text=False)
+
+
+def shorten(data):
+    """Older versions of rescle wrote the padded length minus 2."""
+    data = pad(data)
+    return struct.pack('<H', len(data) - 2) + data[2:]
 
 
 def write_version_resource(path, data):
@@ -320,9 +327,6 @@ class ResourceUpdaterTest(unittest.TestCase):
         self.assertEqual(query_string(read_version_info(self.exe), u'CompanyName', u'000004b0'), u'changed')
 
     def test_reads_files_written_by_older_rescle(self):
-        # Older versions wrote StringFileInfo/StringTable lengths 2 bytes short.
-        def shorten(data):
-            return struct.pack('<H', struct.unpack('<H', data[:2])[0] - 2) + data[2:]
         table = shorten(string_table(BLOCK, CompanyName=u'abcd', ProductName=u'abc'))
         write_version_resource(self.exe, version_info(
             shorten(string_file_info(table)), var_file_info((0x409, 1200))))
@@ -331,10 +335,43 @@ class ResourceUpdaterTest(unittest.TestCase):
         self.assertEqual(query_string(info, u'CompanyName'), u'new')
         self.assertEqual(query_string(info, u'ProductName'), u'abc')
 
+    def test_reads_empty_strings_written_by_older_rescle(self):
+        empty = node(u'Comments')
+        self.assertEqual(len(empty) % 4, 0)  # nothing but the key's NUL is cut off
+        for comments in (empty, shorten(empty[:2] + b'\xff\xff' + empty[4:])):
+            for strings in ([string(u'CompanyName', u'co'), comments], [comments, string(u'CompanyName', u'co')]):
+                table = shorten(node(BLOCK, children=strings))
+                write_version_resource(self.exe, version_info(
+                    shorten(string_file_info(table)), var_file_info((0x409, 1200))))
+                self.edit(lambda ru: self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'new')))
+                info = read_version_info(self.exe)
+                self.assertEqual(query_string(info, u'CompanyName'), u'new')
+                self.assertIn(query_string(info, u'Comments'), (u'', None))
+
+    def test_keeps_strings_with_unusual_value_lengths(self):
+        # Some tools leave the NUL out of the length, count bytes, or use the binary type.
+        for text in (u'4.3.4400.0', u'abcdef', u'abc'):
+            value = (text + u'\0').encode('utf-16-le')
+            for kwargs in (dict(count=len(text)), dict(count=0), dict(count=len(value)),
+                           dict(count=len(text) + 1, text=False)):
+                write_version_resource(self.exe, version_info(string_file_info(node(BLOCK, children=[
+                    node(u'ProductVersion', value, **kwargs), string(u'CompanyName', u'co')]))))
+                self.edit(lambda ru: self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'new')))
+                info = read_version_info(self.exe)
+                self.assertEqual(query_string(info, u'ProductVersion'), text, kwargs)
+                self.assertEqual(query_string(info, u'CompanyName'), u'new')
+
+    def test_load_rejects_zero_length_string(self):
+        middle = string(u'CompanyName', u'c')
+        data = version_info(string_file_info(node(BLOCK, children=[
+            string(u'A', u'a'), middle, string(u'B', u'b')])))
+        write_version_resource(self.exe, data.replace(middle, b'\0\0' + middle[2:]))
+        self.assertFalse(rescle.ResourceUpdater().Load(self.exe))
+
     def test_load_rejects_broken_lengths(self):
         good = version_info(string_file_info(string_table(BLOCK, CompanyName=u'c')))
         child = len(pad(version_info()))  # offset of StringFileInfo
-        for length in (3, 0xFFFF):
+        for length in (0, 3, 0xFFFF):
             write_version_resource(self.exe, good[:child] + struct.pack('<H', length) + good[child + 2:])
             self.assertFalse(rescle.ResourceUpdater().Load(self.exe), length)
 

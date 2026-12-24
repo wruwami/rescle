@@ -38,8 +38,40 @@ static size_t roundUp( const size_t& value, const size_t& modula = 4 ) {
 // VS_VERSION_INFO(0) > StringFileInfo(1) > StringTable(2) > string(3)
 static const int MAX_VERSION_DEPTH = 3;
 
+static bool IsZero( const char* begin, const char* end ) {
+	for ( ; begin < end; begin++ ) {
+		if ( *begin != 0 ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Reads the value of a string. Tools disagree on its length (without the NUL, or in bytes), so when
+// valueSize does not cover a NUL-terminated text, take everything up to the end of the node.
+static void ReadStringValue( const char* begin, const char* end, const size_t& valueSize, VersionStampValue& node ) {
+	const size_t size = end - begin;
+	if ( node.wType == 0 ) {
+		node.Data.assign( begin, end );
+		return;
+	}
+	if ( valueSize >= sizeof(wchar_t) && valueSize <= size
+		&& IsZero( begin + valueSize - sizeof(wchar_t), end ) ) {
+		node.Data.assign( begin, begin + valueSize );
+		return;
+	}
+	size_t used = size / sizeof(wchar_t) * sizeof(wchar_t);
+	while ( used > 0 && IsZero( begin + used - sizeof(wchar_t), begin + used ) ) {
+		used -= sizeof(wchar_t);
+	}
+	if ( used > 0 ) {
+		node.Data.assign( begin, begin + used );
+		node.Data.resize( used + sizeof(wchar_t) ); // NUL
+	}
+}
+
 // Reads the node at pTop + offset, which must fit before end. next receives the offset where the node ends.
-static bool ReadVersionNode( const char* pTop, const size_t& offset, const size_t& end, const int& depth, VersionStampValue& node, size_t& next ) {
+static bool ReadVersionNode( const char* pTop, const size_t& dataSize, const size_t& offset, const size_t& end, const int& depth, VersionStampValue& node, size_t& next ) {
 	VS_VERSION_HEADER header;
 	if ( end - offset < sizeof(header) ) {
 		return false;
@@ -61,23 +93,29 @@ static bool ReadVersionNode( const char* pTop, const size_t& offset, const size_
 
 	size_t pos = offset + sizeof(header);
 	const wchar_t* key = reinterpret_cast<const wchar_t*>( pTop + pos );
-	size_t keyMax = ( nodeEnd - pos ) / sizeof(wchar_t);
+	// Older versions of rescle also cut the NUL off the key of an empty string.
+	size_t keyEnd = nodeEnd + sizeof(wchar_t) < dataSize ? nodeEnd + sizeof(wchar_t) : dataSize;
+	size_t keyMax = ( keyEnd - pos ) / sizeof(wchar_t);
 	size_t keyLength = wcsnlen( key, keyMax );
 	if ( keyLength == keyMax ) {
 		return false; // key is not NUL-terminated
 	}
-	node.wType = header.wType;
+	node.wType = depth == 0 ? 0 : header.wType; // the root holds a VS_FIXEDFILEINFO.
 	node.szKey.assign( key, keyLength );
 	pos = roundUp( pos + ( keyLength + 1 ) * sizeof(wchar_t) );
 
 	// wKeyLength is the value length: characters for text, bytes for binary.
 	size_t valueSize = header.wKeyLength;
-	if ( header.wType != 0 ) {
+	if ( node.wType != 0 ) {
 		valueSize *= sizeof(wchar_t);
 	}
-	if ( valueSize > 0 && pos < nodeEnd ) {
+	if ( depth == MAX_VERSION_DEPTH ) {
+		if ( pos < nodeEnd ) {
+			ReadStringValue( pTop + pos, pTop + nodeEnd, valueSize, node );
+		}
+	} else if ( valueSize > 0 && pos < nodeEnd ) {
 		if ( valueSize > nodeEnd - pos ) {
-			if ( header.wType == 0 ) {
+			if ( node.wType == 0 ) {
 				return false;
 			}
 			// some tools count text in bytes.
@@ -92,11 +130,14 @@ static bool ReadVersionNode( const char* pTop, const size_t& offset, const size_
 			WORD childLength = 0;
 			memcpy( &childLength, pTop + pos, sizeof(childLength) );
 			if ( childLength == 0 ) {
+				if ( ! IsZero( pTop + pos, pTop + nodeEnd ) ) {
+					return false;
+				}
 				break; // trailing padding
 			}
 			node.Children.push_back( VersionStampValue() );
 			size_t childEnd = 0;
-			if ( ! ReadVersionNode( pTop, pos, nodeEnd, depth + 1, node.Children.back(), childEnd ) ) {
+			if ( ! ReadVersionNode( pTop, dataSize, pos, nodeEnd, depth + 1, node.Children.back(), childEnd ) ) {
 				return false;
 			}
 			pos = childEnd;
@@ -422,7 +463,7 @@ bool ResourceUpdater::UpdateRaw
 bool ResourceUpdater::Deserialize( const void* data, const size_t& dataSize, VersionStampValue& root ) {
 	root = VersionStampValue();
 	size_t next = 0;
-	return ReadVersionNode( static_cast<const char*>( data ), 0, dataSize, 0, root, next );
+	return ReadVersionNode( static_cast<const char*>( data ), dataSize, 0, dataSize, 0, root, next );
 }
 
 bool ResourceUpdater::SerializeVersionInfo( const VersionStampValue& root, std::vector<char>& out ) {
