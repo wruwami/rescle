@@ -9,8 +9,10 @@ import ctypes
 import ctypes.wintypes as wt
 import os
 import shutil
+import struct
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -31,7 +33,20 @@ kernel32.LoadLibraryExW.restype = wt.HMODULE
 kernel32.FreeLibrary.argtypes = [wt.HMODULE]
 user32.LoadStringW.argtypes = [wt.HINSTANCE, wt.UINT, wt.LPWSTR, ctypes.c_int]
 
+kernel32.BeginUpdateResourceW.argtypes = [wt.LPCWSTR, wt.BOOL]
+kernel32.BeginUpdateResourceW.restype = wt.HANDLE
+kernel32.UpdateResourceW.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wt.WORD, ctypes.c_void_p, wt.DWORD]
+kernel32.EndUpdateResourceW.argtypes = [wt.HANDLE, wt.BOOL]
+kernel32.FindResourceExW.argtypes = [wt.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wt.WORD]
+kernel32.FindResourceExW.restype = ctypes.c_void_p
+kernel32.SizeofResource.argtypes = [wt.HMODULE, ctypes.c_void_p]
+kernel32.LoadResource.argtypes = [wt.HMODULE, ctypes.c_void_p]
+kernel32.LoadResource.restype = ctypes.c_void_p
+kernel32.LockResource.argtypes = [ctypes.c_void_p]
+kernel32.LockResource.restype = ctypes.c_void_p
+
 LOAD_LIBRARY_AS_DATAFILE = 0x2
+RT_VERSION = 16
 
 
 class VS_FIXEDFILEINFO(ctypes.Structure):
@@ -51,10 +66,10 @@ def read_version_info(path):
     return buf
 
 
-def query_string(buf, name):
+def query_string(buf, name, block=BLOCK):
     ptr = ctypes.c_void_p()
     length = wt.UINT()
-    key = u'\\StringFileInfo\\%s\\%s' % (BLOCK, name)
+    key = u'\\StringFileInfo\\%s\\%s' % (block, name)
     if not version.VerQueryValueW(buf, key, ctypes.byref(ptr), ctypes.byref(length)):
         return None
     return ctypes.wstring_at(ptr.value)
@@ -79,6 +94,73 @@ def load_string(path, string_id):
         buf = ctypes.create_unicode_buffer(8192)
         n = user32.LoadStringW(module, string_id, buf, len(buf))
         return buf.value[:n]
+    finally:
+        kernel32.FreeLibrary(module)
+
+
+def pad(data):
+    return data + b'\0' * (-len(data) % 4)
+
+
+def node(key, value=b'', children=(), text=True):
+    """Serialize one VERSIONINFO node; text values are counted in characters."""
+    body = pad(b'\0' * 6 + (key + u'\0').encode('utf-16-le')) + value
+    for child in children:
+        body = pad(body) + child
+    count = len(value) // 2 if text else len(value)
+    return struct.pack('<HHH', len(body), count, int(text)) + body[6:]
+
+
+def string(name, value):
+    return node(name, (value + u'\0').encode('utf-16-le'))
+
+
+def string_table(block, **strings):
+    return node(block, children=[string(k, strings[k]) for k in sorted(strings)])
+
+
+def string_file_info(*tables):
+    return node(u'StringFileInfo', children=tables)
+
+
+def var_file_info(*translations):
+    value = b''.join(struct.pack('<HH', *t) for t in translations)
+    return node(u'VarFileInfo', children=[node(u'Translation', value, text=False)])
+
+
+def version_info(*children):
+    fixed = struct.pack('<13I', 0xFEEF04BD, 0x10000, 0, 1, 0, 1, 0x3F, 0, 4, 1, 0, 0, 0)
+    return node(u'VS_VERSION_INFO', fixed, children, text=False)
+
+
+def write_version_resource(path, data):
+    # A virus scanner can hold a freshly written exe open for a moment.
+    for delay in (0.1, 0.5, 1, 0):
+        try:
+            return try_write_version_resource(path, data)
+        except OSError:
+            if not delay:
+                raise
+            time.sleep(delay)
+
+
+def try_write_version_resource(path, data):
+    handle = kernel32.BeginUpdateResourceW(path, False)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    ok = kernel32.UpdateResourceW(handle, RT_VERSION, 1, LANG, data, len(data))
+    if not kernel32.EndUpdateResourceW(handle, not ok) or not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def read_version_resource(path):
+    module = kernel32.LoadLibraryExW(path, None, LOAD_LIBRARY_AS_DATAFILE)
+    if not module:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        res = kernel32.FindResourceExW(module, RT_VERSION, 1, LANG)
+        size = kernel32.SizeofResource(module, res)
+        return ctypes.string_at(kernel32.LockResource(kernel32.LoadResource(module, res)), size)
     finally:
         kernel32.FreeLibrary(module)
 
@@ -186,6 +268,83 @@ class ResourceUpdaterTest(unittest.TestCase):
         self.assertEqual(load_string(self.exe, 103), u'your string.')
         self.assertEqual(load_string(self.exe, 102), long_value)
         self.assertEqual(load_string(self.exe, 101), u'string one')
+
+    def check_round_trip(self, data):
+        write_version_resource(self.exe, data)
+        self.edit(lambda ru: None)
+        self.assertEqual(read_version_resource(self.exe), data)
+
+    def test_commit_keeps_rc_output_identical(self):
+        before = read_version_resource(self.exe)
+        self.edit(lambda ru: None)
+        self.assertEqual(read_version_resource(self.exe), before)
+
+    def test_round_trip_multiple_string_tables(self):
+        self.check_round_trip(version_info(
+            string_file_info(string_table(u'040904b0', CompanyName=u'english', ProductName=u'p'),
+                             string_table(u'041204b0', CompanyName=u'\ud55c\uad6d\uc5b4')),
+            var_file_info((0x409, 1200), (0x412, 1200))))
+
+    def test_round_trip_var_file_info_first(self):
+        self.check_round_trip(version_info(
+            var_file_info((0x409, 1200)),
+            string_file_info(string_table(BLOCK, CompanyName=u'c'))))
+
+    def test_round_trip_without_var_file_info(self):
+        self.check_round_trip(version_info(string_file_info(string_table(BLOCK, CompanyName=u'c'))))
+
+    def test_round_trip_without_children(self):
+        self.check_round_trip(version_info())
+
+    def test_change_string_with_multiple_string_tables(self):
+        # The table matching the language is changed even when it is not the first one.
+        write_version_resource(self.exe, version_info(
+            string_file_info(string_table(u'041204b0', CompanyName=u'korean', ProductName=u'pk'),
+                             string_table(u'040904b0', CompanyName=u'english', ProductName=u'pe'),
+                             string_table(u'040904e4', CompanyName=u'english ansi')),
+            var_file_info((0x412, 1200), (0x409, 1200), (0x409, 1252))))
+        self.edit(lambda ru: self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'a longer value')))
+
+        info = read_version_info(self.exe)
+        self.assertEqual(query_string(info, u'CompanyName', u'041204b0'), u'korean')
+        self.assertEqual(query_string(info, u'ProductName', u'041204b0'), u'pk')
+        self.assertEqual(query_string(info, u'CompanyName', u'040904b0'), u'a longer value')
+        self.assertEqual(query_string(info, u'ProductName', u'040904b0'), u'pe')
+        self.assertEqual(query_string(info, u'CompanyName', u'040904e4'), u'a longer value')
+
+    def test_change_string_in_language_neutral_table(self):
+        write_version_resource(self.exe, version_info(
+            string_file_info(string_table(u'000004b0', CompanyName=u'neutral')),
+            var_file_info((0, 1200))))
+        self.edit(lambda ru: self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'changed')))
+        self.assertEqual(query_string(read_version_info(self.exe), u'CompanyName', u'000004b0'), u'changed')
+
+    def test_reads_files_written_by_older_rescle(self):
+        # Older versions wrote StringFileInfo/StringTable lengths 2 bytes short.
+        def shorten(data):
+            return struct.pack('<H', struct.unpack('<H', data[:2])[0] - 2) + data[2:]
+        table = shorten(string_table(BLOCK, CompanyName=u'abcd', ProductName=u'abc'))
+        write_version_resource(self.exe, version_info(
+            shorten(string_file_info(table)), var_file_info((0x409, 1200))))
+        self.edit(lambda ru: self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'new')))
+        info = read_version_info(self.exe)
+        self.assertEqual(query_string(info, u'CompanyName'), u'new')
+        self.assertEqual(query_string(info, u'ProductName'), u'abc')
+
+    def test_load_rejects_broken_lengths(self):
+        good = version_info(string_file_info(string_table(BLOCK, CompanyName=u'c')))
+        child = len(pad(version_info()))  # offset of StringFileInfo
+        for length in (3, 0xFFFF):
+            write_version_resource(self.exe, good[:child] + struct.pack('<H', length) + good[child + 2:])
+            self.assertFalse(rescle.ResourceUpdater().Load(self.exe), length)
+
+    def test_commit_rejects_too_large_version_info(self):
+        ru = rescle.ResourceUpdater()
+        self.assertTrue(ru.Load(self.exe))
+        self.assertTrue(ru.ChangeVersionString(LANG, u'CompanyName', u'x' * 40000))
+        before = read_version_resource(self.exe)
+        self.assertFalse(ru.Commit())
+        self.assertEqual(read_version_resource(self.exe), before)
 
 
 if __name__ == '__main__':
