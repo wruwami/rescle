@@ -38,7 +38,16 @@ public:
 %extend ResourceUpdater {
 	static bool UpdateRaw( const wchar_t* filename, const WORD& languageId, const wchar_t* type, const UINT& id, PyObject* data, const size_t& dataSize, const bool& deleteOld ) {
 		if ( type != NULL && type[0] == L'#' ) {
-			type = MAKEINTRESOURCEW( static_cast<WORD>( wcstoul( type + 1, NULL, 10 ) ) );
+			unsigned int number = 0;
+			const wchar_t* p = type + 1;
+			while ( *p >= L'0' && *p <= L'9' && number <= 0xFFFF ) {
+				number = number * 10 + ( *p++ - L'0' );
+			}
+			if ( *p != L'\0' || number == 0 || number > 0xFFFF ) {
+				PyErr_SetString( PyExc_ValueError, "a type starting with # must be a number from #1 to #65535" );
+				return false;
+			}
+			type = MAKEINTRESOURCEW( static_cast<WORD>( number ) );
 		}
 		if ( data == Py_None ) {
 			return ResourceUpdater::UpdateRaw( filename, languageId, type, id, NULL, 0, deleteOld );

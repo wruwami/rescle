@@ -6,7 +6,7 @@ Change a shortcut: python accelerator.py app.exe 1 40001 Ctrl+Shift+S
 
 1 is the ID of the accelerator table and 40001 the command ID of the shortcut.
 Work on a copy: the file is changed in place. Tables identified by a name
-instead of a number are not supported.
+instead of a number, or present in several languages, are not supported.
 """
 from __future__ import print_function
 
@@ -17,7 +17,6 @@ import sys
 
 import rescle
 
-LANG = 1033  # language of the resource (English, US)
 RT_ACCELERATOR = 9
 
 # flags of an entry
@@ -34,6 +33,10 @@ kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 kernel32.LoadLibraryExW.argtypes = [wt.LPCWSTR, wt.HANDLE, wt.DWORD]
 kernel32.LoadLibraryExW.restype = wt.HMODULE
 kernel32.FreeLibrary.argtypes = [wt.HMODULE]
+ENUMRESLANGPROC = ctypes.WINFUNCTYPE(
+    wt.BOOL, wt.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wt.WORD, ctypes.c_void_p)
+kernel32.EnumResourceLanguagesW.argtypes = [
+    wt.HMODULE, ctypes.c_void_p, ctypes.c_void_p, ENUMRESLANGPROC, ctypes.c_void_p]
 kernel32.FindResourceExW.argtypes = [wt.HMODULE, ctypes.c_void_p, ctypes.c_void_p, wt.WORD]
 kernel32.FindResourceExW.restype = ctypes.c_void_p
 kernel32.SizeofResource.argtypes = [wt.HMODULE, ctypes.c_void_p]
@@ -45,14 +48,18 @@ kernel32.LockResource.restype = ctypes.c_void_p
 
 
 def read_table(path, table_id):
-    """Return the table as a list of [flags, key, command ID]."""
+    """Return (language, entries); an entry is [flags, key, command ID]."""
     module = kernel32.LoadLibraryExW(path, None, 2)  # LOAD_LIBRARY_AS_DATAFILE
     if not module:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        res = kernel32.FindResourceExW(module, RT_ACCELERATOR, table_id, LANG)
-        if not res:
-            raise ctypes.WinError(ctypes.get_last_error())
+        # Writing under another language would add a second table that the app may ignore.
+        langs = []
+        callback = ENUMRESLANGPROC(lambda module, type, name, lang, param: langs.append(lang) or True)
+        kernel32.EnumResourceLanguagesW(module, RT_ACCELERATOR, table_id, callback, None)
+        if len(langs) != 1:
+            raise ValueError('table %d exists in %d languages; need exactly 1' % (table_id, len(langs)))
+        res = kernel32.FindResourceExW(module, RT_ACCELERATOR, table_id, langs[0])
         size = kernel32.SizeofResource(module, res)
         data = ctypes.string_at(kernel32.LockResource(kernel32.LoadResource(module, res)), size)
     finally:
@@ -65,10 +72,10 @@ def read_table(path, table_id):
         entries.append([flags & ~LAST, key, command])
         if flags & LAST:
             break
-    return entries
+    return langs[0], entries
 
 
-def write_table(path, table_id, entries):
+def write_table(path, table_id, lang, entries):
     """Replace the whole table."""
     data = b''
     for i, (flags, key, command) in enumerate(entries):
@@ -77,7 +84,7 @@ def write_table(path, table_id, entries):
         data += struct.pack('<4H', flags, key, command, 0)
     # '#9' means resource type number 9.
     return rescle.ResourceUpdater.UpdateRaw(
-        path, LANG, u'#%d' % RT_ACCELERATOR, table_id, data, len(data), False)
+        path, lang, u'#%d' % RT_ACCELERATOR, table_id, data, len(data), False)
 
 
 def parse_shortcut(text):
@@ -102,13 +109,19 @@ def main(args):
     if len(args) not in (2, 4):
         print(__doc__)
         return 2
-    path, table_id = u'' + args[0], int(args[1])
-    entries = read_table(path, table_id)
+    if isinstance(args[0], bytes):  # Python 2
+        args = [arg.decode(sys.getfilesystemencoding()) for arg in args]
+    path, table_id = args[0], int(args[1])
+    try:
+        lang, entries = read_table(path, table_id)
+    except ValueError as e:
+        print(e)
+        return 1
 
     if len(args) == 4:
         command = int(args[2])
         try:
-            flags, key = parse_shortcut(u'' + args[3])
+            flags, key = parse_shortcut(args[3])
         except KeyError as e:
             print('unknown key: %s' % e)
             return 1
@@ -116,11 +129,14 @@ def main(args):
         if len(matches) != 1:
             print('%d shortcuts have command ID %d; need exactly 1' % (len(matches), command))
             return 1
+        if any(entry[:2] == [flags, key] and entry[2] != command for entry in entries):
+            print('%s is already used by another command' % args[3])
+            return 1
         matches[0][:2] = [flags, key]
-        if not write_table(path, table_id, entries):
+        if not write_table(path, table_id, lang, entries):
             print('could not write %s' % path)
             return 1
-        entries = read_table(path, table_id)
+        lang, entries = read_table(path, table_id)
 
     for flags, key, command in entries:
         print('%5d  %s' % (command, format_shortcut(flags, key)))
